@@ -8,19 +8,15 @@
 logLevel: info
 logDestinations: [stdout]
 
-# Open access inside the compose network; the API port is never published.
-authMethod: internal
-authInternalUsers:
-  - user: any
-    pass:
-    ips: []
-    permissions:
-      - action: publish
-      - action: read
-      - action: playback
-      - action: api
-      - action: metrics
-      - action: pprof
+# Every publish and every viewer is checked by the backend: the operator key, or
+# a live incident session for a drone that belongs to that incident. The API is
+# excluded because its port is never published beyond loopback.
+authMethod: http
+authHTTPAddress: http://backend:4000/api/video-auth
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
 
 # --- Control API (internal only) ---
 api: true
@@ -63,4 +59,6 @@ pathDefaults:
   source: publisher
   sourceOnDemand: false
 
-paths: {}
+paths:
+  # A participant's phone camera, published from the browser. Drone paths are added at runtime.
+  "~^cam-[A-Za-z0-9_-]+$": {}

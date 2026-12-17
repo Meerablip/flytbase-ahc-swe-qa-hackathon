@@ -3,6 +3,7 @@ import type {
   AlertPayload,
   AttitudePayload,
   BatteryPayload,
+  CameraPayload,
   DeviceInfo,
   DockPayload,
   FlightStatusPayload,
@@ -19,6 +20,7 @@ export interface DeviceData {
   battery?: BatteryPayload;
   flight_status?: FlightStatusPayload;
   video?: VideoPayload;
+  camera?: CameraPayload;
   dock?: DockPayload;
 }
 

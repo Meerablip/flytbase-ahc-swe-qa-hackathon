@@ -9,7 +9,8 @@ export type DroneAttribute =
   | 'battery'
   | 'flight_status'
   | 'alerts'
-  | 'video';
+  | 'video'
+  | 'camera';
 
 export type DockAttribute = 'heartbeat' | 'dock';
 
@@ -23,6 +24,7 @@ export const DRONE_ATTRIBUTES: DroneAttribute[] = [
   'flight_status',
   'alerts',
   'video',
+  'camera',
 ];
 
 export const DOCK_ATTRIBUTES: DockAttribute[] = ['heartbeat', 'dock'];
@@ -87,6 +89,14 @@ export interface AlertPayload {
   code: string;
   message: string;
   timestamp: number;
+}
+
+export interface CameraPayload {
+  /** Degrees below the horizon are negative. */
+  gimbal_pitch: number;
+  /** Degrees clockwise from the drone's heading. */
+  gimbal_yaw: number;
+  zoom: number;
 }
 
 export interface VideoPayload {
@@ -165,6 +175,8 @@ export interface AddDroneRequest {
 export interface PublishMessage {
   topic: string;
   payload: unknown;
+  /** Epoch ms when the source produced it; what freshness is measured from. */
+  sentAt?: number;
 }
 
 export const CLIENT_EVENTS = {
@@ -217,3 +229,344 @@ export interface ActiveFault {
   until: number | null;
   value?: number;
 }
+
+// ---- Live incident response ----
+
+export const INCIDENT_NAMESPACE = '/incident';
+
+export const PARTICIPANT_ROLES = ['operator', 'commander', 'fire', 'police', 'medical', 'utility', 'site', 'management'] as const;
+export type ParticipantRole = (typeof PARTICIPANT_ROLES)[number];
+
+export type ParticipantStatus = 'connected' | 'disconnected' | 'left';
+
+export interface Participant {
+  id: string;
+  name: string;
+  role: ParticipantRole;
+  isOwner: boolean;
+  status: ParticipantStatus;
+  joinedAt: number;
+  leftAt: number | null;
+}
+
+export interface Incident {
+  id: string;
+  title: string;
+  status: 'active' | 'ended';
+  startedAt: number;
+  endedAt: number | null;
+  location: { latitude: number; longitude: number };
+  /** Size of the affected area around the location. */
+  radiusM: number;
+  /** Goes up on every change to the location or area, so an old boundary is never mistaken for the current one. */
+  areaVersion: number;
+  areaChangedAt: number;
+  areaChangedBy: string;
+}
+
+export interface IncidentSnapshot {
+  incident: Incident;
+  participants: Participant[];
+  droneIds: string[];
+  /** Server clock at send time, so clients can correct their own clock. */
+  serverTime: number;
+}
+
+export interface IncidentSession {
+  incidentId: string;
+  participantId: string;
+  sessionToken: string;
+  /** Only the owner receives this. */
+  inviteToken?: string;
+}
+
+export const INCIDENT_EVENTS = {
+  SNAPSHOT: 'incident:snapshot',
+  ENDED: 'incident:ended',
+  LEAVE: 'incident:leave',
+  END: 'incident:end',
+  /** Everything live, sent to a client when it connects or the drone set changes. */
+  LIVE: 'incident:live',
+  TELEMETRY: 'incident:telemetry',
+  SOURCE: 'incident:source',
+  POSITION: 'incident:position',
+  /** The operator's whole fleet; sent to the incident owner only. */
+  FLEET: 'incident:fleet',
+  SHARE_POSITION: 'incident:share-position',
+  SET_AREA: 'incident:set-area',
+  SET_DRONE: 'incident:set-drone',
+  PING: 'incident:ping',
+} as const;
+
+export interface TelemetryItem {
+  deviceId: string;
+  /** Any attribute a device reports, including ones this code has never heard of. */
+  attribute: string;
+  payload: unknown;
+  sentAt: number;
+  /** Server clock when the backend passed it on. */
+  deliveredAt: number;
+}
+
+export interface DroneAlert extends AlertPayload {
+  deviceId: string;
+}
+
+export interface IncidentDrone {
+  id: string;
+  name: string;
+  dockId: string | null;
+  /** False once the drone is no longer in the fleet. */
+  present: boolean;
+}
+
+export interface PositionReport {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
+  /** `gps` is measured by the device; `manual` was placed on the map by the person. */
+  source: 'gps' | 'manual';
+  sentAt: number;
+}
+
+export interface ParticipantPosition extends PositionReport {
+  participantId: string;
+  receivedAt: number;
+  /** Last time they were more than a few metres from where they were before. */
+  movedAt: number;
+  trail: Array<[latitude: number, longitude: number]>;
+}
+
+export interface IncidentLive {
+  drones: IncidentDrone[];
+  telemetry: TelemetryItem[];
+  alerts: DroneAlert[];
+  positions: ParticipantPosition[];
+  /** Whether the drone source (simulator) is connected to the backend. */
+  sourceConnected: boolean;
+  stillAfterMs: number;
+  serverTime: number;
+}
+
+export type Freshness = 'live' | 'delayed' | 'stale' | 'disconnected' | 'unavailable';
+
+/** The one place freshness thresholds are defined. */
+export const FRESHNESS_LIMITS = {
+  telemetry: { delayedGapMs: 2500, delayedLagMs: 1500, staleGapMs: 5000 },
+  position: { delayedGapMs: 5000, delayedLagMs: 3000, staleGapMs: 10000 },
+  video: { delayedGapMs: 1000, delayedLagMs: Number.POSITIVE_INFINITY, staleGapMs: 2000 },
+} as const;
+
+export function freshness(
+  kind: keyof typeof FRESHNESS_LIMITS,
+  input: { now: number; sentAt?: number; receivedAt?: number; connected: boolean },
+): Freshness {
+  const { now, sentAt, receivedAt, connected } = input;
+  if (sentAt === undefined || receivedAt === undefined) return 'unavailable';
+  if (!connected) return 'disconnected';
+  const limits = FRESHNESS_LIMITS[kind];
+  const gap = now - receivedAt;
+  if (gap > limits.staleGapMs) return 'stale';
+  // Values replayed to a late joiner arrive "just now" but are old, so age counts too.
+  if (receivedAt - sentAt > limits.staleGapMs && gap > limits.delayedGapMs) return 'stale';
+  if (gap > limits.delayedGapMs || receivedAt - sentAt >= limits.delayedLagMs) return 'delayed';
+  return 'live';
+}
+
+// ---- Sharing, messaging and pointing things out ----
+
+export type LatLng = [latitude: number, longitude: number];
+
+export type MarkerShape = 'point' | 'line' | 'area';
+
+/** What can be marked on the map, and the geometry each one is drawn with. */
+export const MARKER_KINDS = {
+  hazard: { shape: 'point', name: 'Hazard' },
+  person: { shape: 'point', name: 'Person found' },
+  staging: { shape: 'point', name: 'Staging point' },
+  note: { shape: 'point', name: 'Point of interest' },
+  boundary: { shape: 'line', name: 'Do-not-cross line' },
+  route: { shape: 'line', name: 'Route' },
+  nogo: { shape: 'area', name: 'No-go area' },
+  sector: { shape: 'area', name: 'Search sector' },
+  area: { shape: 'area', name: 'Area' },
+} as const satisfies Record<string, { shape: MarkerShape; name: string }>;
+export type MarkerKind = keyof typeof MARKER_KINDS;
+
+/** What the drone was looking at when something was shared. */
+export interface ViewSnapshot {
+  droneId: string;
+  droneName: string;
+  latitude: number;
+  longitude: number;
+  height: number;
+  heading: number;
+  capturedAt: number;
+  /** How current the picture was at that moment, so an old frame is never read as new. */
+  freshness: Freshness;
+}
+
+export interface MarkerDraft {
+  /** Chosen by the client, so a retried save is recognised. */
+  id: string;
+  kind: MarkerKind;
+  label: string;
+  note?: string;
+  points: LatLng[];
+  assignedTo?: string[];
+  /** Version being edited; 0 or omitted for a new marker. */
+  baseVersion?: number;
+}
+
+export interface Marker {
+  id: string;
+  kind: MarkerKind;
+  label: string;
+  note: string;
+  points: LatLng[];
+  assignedTo: string[];
+  /** Goes up on every edit; only the latest geometry applies. */
+  version: number;
+  createdBy: string;
+  createdAt: number;
+  updatedBy: string;
+  updatedAt: number;
+  removed: boolean;
+}
+
+export interface Attachment {
+  id: string;
+  type: string;
+  size: number;
+}
+
+export interface Place {
+  latitude: number;
+  longitude: number;
+  /** `pinned` was chosen by the author; `sender` is where the author was. */
+  source: 'pinned' | 'sender';
+}
+
+export interface Receipt {
+  deliveredAt?: number;
+  ackAt?: number;
+}
+
+export type RequestType = 'look' | 'stay';
+export type RequestStatus = 'open' | 'accepted' | 'declined' | 'done';
+
+export interface PostDraft {
+  id: string;
+  kind: 'message' | 'report' | 'request';
+  to: 'all' | string[];
+  text: string;
+  urgent?: boolean;
+  place?: { latitude: number; longitude: number };
+  mediaId?: string;
+  view?: ViewSnapshot;
+  requestType?: RequestType;
+  /** When the author wrote it; differs from `at` if it waited for signal. */
+  sentAt: number;
+}
+
+export interface Post {
+  id: string;
+  kind: 'message' | 'report' | 'request' | 'alert';
+  /** A participant id, or `system` for warnings the product raises itself. */
+  from: string;
+  at: number;
+  sentAt: number;
+  to: 'all' | 'people';
+  /** Who it was meant for when it was sent. */
+  recipients: string[];
+  text: string;
+  urgent: boolean;
+  place?: Place;
+  media?: Attachment;
+  view?: ViewSnapshot;
+  markerId?: string;
+  /** Alerts: who the warning is about. */
+  subject?: string;
+  request?: { type: RequestType; status: RequestStatus; handledBy?: string; droneId?: string; updatedAt: number };
+  receipts: Record<string, Receipt>;
+}
+
+export interface Board {
+  markers: Marker[];
+  /** Only what this participant may see. */
+  posts: Post[];
+  /** Participants sharing their phone camera right now. */
+  cameras: string[];
+}
+
+export const cameraPath = (participantId: string): string => `cam-${participantId}`;
+
+export const BOARD_EVENTS = {
+  BOARD: 'incident:board',
+  MARKER: 'incident:marker',
+  POST: 'incident:post',
+  CAMERAS: 'incident:cameras',
+  SEND: 'incident:send',
+  SAVE_MARKER: 'incident:save-marker',
+  REMOVE_MARKER: 'incident:remove-marker',
+  RECEIPT: 'incident:receipt',
+  REQUEST_STATUS: 'incident:request-status',
+  CAMERA: 'incident:camera',
+} as const;
+
+// ---- History, review and handover ----
+
+export type HistoryCategory = 'incident' | 'people' | 'places' | 'messages' | 'drones' | 'warnings' | 'positions' | 'receipts';
+
+/** One line of the record, in words. */
+export interface HistoryEntry {
+  seq: number;
+  at: number;
+  category: HistoryCategory;
+  text: string;
+  actorId: string;
+  /** Worth seeing even when skimming. */
+  key: boolean;
+  postId?: string;
+  markerId?: string;
+}
+
+export interface RecordedEvent {
+  seq: number;
+  at: number;
+  type: string;
+  actorId: string;
+  data: Record<string, unknown>;
+}
+
+export interface Integrity {
+  ok: boolean;
+  entries: number;
+  /** Fingerprint of the last entry; changes if anything before it changes. */
+  lastHash: string;
+  problem?: string;
+}
+
+export interface Review {
+  incident: Incident;
+  participants: Participant[];
+  entries: HistoryEntry[];
+  events: RecordedEvent[];
+  integrity: Integrity;
+}
+
+export interface IncidentSummary {
+  id: string;
+  title: string;
+  status: 'active' | 'ended';
+  startedAt: number;
+  endedAt: number | null;
+  people: number;
+}
+
+export const HANDOVER_EVENTS = {
+  /** A commander or the owner passes their role on. */
+  HANDOVER: 'incident:handover',
+  /** The invite token, sent to whoever currently owns the incident. */
+  INVITE: 'incident:invite',
+} as const;

@@ -3,6 +3,8 @@ import { DEVICES_TOPIC } from '@cockpit/protocol';
 import type { DeviceInfo } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
 import { config } from '../config';
+import { operatorKey } from '../operatorKey';
+import { StartIncident } from '../components/StartIncident';
 import { useDeviceSubscriptions } from '../hooks/useDeviceSubscriptions';
 import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
@@ -19,7 +21,7 @@ export function CockpitPage() {
   const setDevices = useTelemetryStore((s) => s.setDevices);
 
   useEffect(() => {
-    socketClient.connect(config.apiUrl, config.orgId);
+    socketClient.connect(config.apiUrl, config.orgId, operatorKey.get());
     const unsubscribe = socketClient.subscribe(DEVICES_TOPIC, (payload) => {
       if (Array.isArray(payload)) setDevices(payload as DeviceInfo[]);
     });
@@ -41,7 +43,11 @@ export function CockpitPage() {
       <header className="cockpit-top">
         <div className="brand">FlytBase Cockpit</div>
         <div className="top-right">
+          <StartIncident />
           <SocketBadge />
+          <a className="dashboard-link" href="/review">
+            Past incidents
+          </a>
           <a className="dashboard-link" href={`${config.apiUrl}/dashboard`} target="_blank" rel="noreferrer">
             Control panel →
           </a>

@@ -30,6 +30,10 @@ export class SimClient {
     return this.call('POST', '/command', cmd);
   }
 
+  setTelemetry(body: unknown): Promise<{ ok: boolean }> {
+    return this.call('POST', '/telemetry', body);
+  }
+
   addDrone(body: AddDroneRequest): Promise<{ drone: DeviceInfo; dock: DeviceInfo }> {
     return this.call('POST', '/drones', body);
   }

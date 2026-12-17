@@ -38,6 +38,28 @@ export class VideoController {
     }
   }
 
+  /**
+   * Sessions whose right to the stream can be withdrawn: every viewer, and browser
+   * publishers (phone cameras). The drones' own RTSP publishers are left alone.
+   */
+  async sessions(): Promise<Array<{ kind: 'webrtcsessions' | 'rtspsessions'; id: string; path: string }>> {
+    const out: Array<{ kind: 'webrtcsessions' | 'rtspsessions'; id: string; path: string }> = [];
+    for (const kind of ['webrtcsessions', 'rtspsessions'] as const) {
+      const res = await fetch(`${this.opts.apiUrl}/v3/${kind}/list?itemsPerPage=1000`);
+      if (!res.ok) throw new Error(`video api responded ${res.status}`);
+      const body = (await res.json()) as { items?: Array<{ id: string; path: string; state: string }> };
+      for (const s of body.items ?? []) {
+        if (s.state === 'read' || (kind === 'webrtcsessions' && s.state === 'publish')) out.push({ kind, id: s.id, path: s.path });
+      }
+    }
+    return out;
+  }
+
+  async kick(kind: 'webrtcsessions' | 'rtspsessions', id: string): Promise<void> {
+    const res = await fetch(`${this.opts.apiUrl}/v3/${kind}/kick/${id}`, { method: 'POST' });
+    if (!res.ok && res.status !== 404) throw new Error(`video api responded ${res.status}`);
+  }
+
   isEnabled(deviceId: string): boolean {
     return this.enabled.has(deviceId);
   }

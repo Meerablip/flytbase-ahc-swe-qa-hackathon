@@ -1,4 +1,5 @@
 node_modules
+backend/data
 dist
 .env
 *.log

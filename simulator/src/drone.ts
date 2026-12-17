@@ -2,6 +2,7 @@ import type {
   AlertPayload,
   AttitudePayload,
   BatteryPayload,
+  CameraPayload,
   Command,
   CommandAck,
   DroneSnapshot,
@@ -203,6 +204,10 @@ export class Drone {
       temperature: 30,
       remaining_flight_time: Math.round(this.battery / BATTERY_DRAIN_PER_SEC),
     };
+  }
+
+  camera(): CameraPayload {
+    return { gimbal_pitch: -45, gimbal_yaw: 0, zoom: 1 };
   }
 
   flightStatus(): FlightStatusPayload {

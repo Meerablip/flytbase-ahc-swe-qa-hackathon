@@ -51,6 +51,21 @@ export function createControlServer(world: World): Server {
           }
           return send(res, 200, world.command({ deviceId: body.deviceId, type: body.type }));
         }
+        case 'POST /telemetry': {
+          const body = (await readJson(req)) as { deviceId?: unknown; attribute?: unknown; fields?: unknown };
+          const fields = body.fields as Record<string, unknown> | null;
+          if (
+            typeof body.deviceId !== 'string' ||
+            typeof body.attribute !== 'string' ||
+            !/^[a-z0-9_]{1,32}$/.test(body.attribute) ||
+            typeof fields !== 'object' ||
+            Array.isArray(fields)
+          ) {
+            return send(res, 400, { error: 'deviceId, attribute (a-z, 0-9, _) and fields (object or null) are required' });
+          }
+          const ok = world.setExtra(body.deviceId, body.attribute, fields);
+          return send(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'unknown device' });
+        }
         case 'POST /drones': {
           const body = (await readJson(req)) as AddDroneRequest;
           return send(res, 200, world.addDrone(body));

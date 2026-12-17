@@ -52,6 +52,10 @@ also syncs your code edits into the containers (section 5). Stop with `Ctrl+C`.
 
 Have Node 20 and prefer running without Docker? See [Running without Docker](#running-without-docker).
 
+The cockpit and control panel ask for the **operator key** (`flytbase-ops` by default;
+set `OPERATOR_KEY` in `.env` to change it). Scripts send it as the `x-operator-key`
+header. People invited to an incident use their invite link and need no key.
+
 ## 3. Check it works
 
 You should see all three of these within about 30 seconds:
@@ -186,7 +190,7 @@ npm. Only the video server stays in Docker.
 
 ```bash
 npm install
-docker compose up -d video
+VIDEO_AUTH_URL=http://host.docker.internal:4000/api/video-auth docker compose up -d video
 npm run dev
 ```
 

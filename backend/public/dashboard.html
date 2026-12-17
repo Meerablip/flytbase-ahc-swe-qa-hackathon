@@ -117,6 +117,8 @@
 (() => {
   const api = location.origin;
   const $ = (id) => document.getElementById(id);
+  const key = new URLSearchParams(location.search).get('key') || localStorage.getItem('operatorKey') || prompt('Operator key') || '';
+  localStorage.setItem('operatorKey', key);
   const state = { orgId: 'flytbase', devices: [], data: {} };
 
   const log = (msg) => {
@@ -125,7 +127,7 @@
   };
 
   const call = async (method, path, body) => {
-    const res = await fetch(api + path, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(api + path, { method, headers: { 'content-type': 'application/json', 'x-operator-key': key }, body: body ? JSON.stringify(body) : undefined });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || `${res.status}`);
     return json;
@@ -133,12 +135,13 @@
   const act = (label, method, path, body) =>
     call(method, path, body).then((r) => { log(`${label}: ok`); return r; }).catch((e) => log(`${label}: ${e.message}`));
 
-  const socket = io(api, { auth: { 'org-id': state.orgId }, transports: ['websocket'] });
+  const socket = io(api, { auth: { 'org-id': state.orgId, 'operator-key': key }, transports: ['websocket'] });
   const subscribed = new Set();
   const subscribe = (topic) => { if (!subscribed.has(topic)) { subscribed.add(topic); socket.emit('Subscribe', { topic }); } };
   const setPill = (id, text, cls) => { const el = $(id); el.textContent = text; el.className = 'pill ' + (cls || ''); };
 
   socket.on('connect', () => { setPill('socket', 'connected', 'ok'); subscribed.clear(); subscribe('devices'); for (const d of state.devices) subscribeDevice(d); });
+  socket.on('connect_error', (e) => { if (e.message === 'unauthorized') { localStorage.removeItem('operatorKey'); setPill('socket', 'wrong operator key, reload', 'bad'); } });
   socket.on('disconnect', () => setPill('socket', 'disconnected', 'bad'));
   socket.onAny((topic, payload) => {
     if (topic === 'devices') { state.devices = payload; for (const d of payload) subscribeDevice(d); render(); renderVideoDevices(); return; }

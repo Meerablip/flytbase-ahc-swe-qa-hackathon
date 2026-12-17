@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { operatorKey } from '../operatorKey';
 
 export interface ApiOptions {
   method?: 'GET' | 'POST' | 'DELETE';
@@ -8,6 +9,7 @@ export interface ApiOptions {
 export async function apiFetch<T = unknown>(path: string, opts: ApiOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
+  if (operatorKey.get()) headers['x-operator-key'] = operatorKey.get();
   const res = await fetch(`${config.apiUrl}${path}`, {
     method: opts.method ?? 'GET',
     headers,

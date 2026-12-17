@@ -14,6 +14,13 @@ browser ── POST http://localhost:8889/drone-1/whep (SDP offer) ──▶ Med
         ◀══ RTP video over UDP/TCP 8189 ══
 ```
 
+## Who may watch
+
+MediaMTX asks the backend (`/api/video-auth`) about every publisher and viewer. Watching needs the
+operator key, or the session token of a participant in a live incident that includes the drone, sent as
+`Authorization: Bearer <token>`. Sessions are closed when the incident ends, the participant leaves or the
+drone is removed. The built-in player and plain `rtsp://` URLs below therefore need a token.
+
 ## Watch a stream
 
 - **Browser**: open the cockpit at http://localhost:4010; the video tile plays `http://localhost:8889/<drone-id>/whep`.

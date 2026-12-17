@@ -34,6 +34,9 @@ export function controlRouter(sim: SimClient, video: VideoController, faults: Fa
     return proxy(res, () => sim.command(body));
   });
 
+  // Make a device report extra telemetry fields (to check the UI copes with fields it does not know).
+  r.post('/telemetry', (req, res) => proxy(res, () => sim.setTelemetry(req.body)));
+
   r.post('/drones', (req, res) => {
     const body = (req.body ?? {}) as AddDroneRequest;
     return proxy(res, () => sim.addDrone(body));

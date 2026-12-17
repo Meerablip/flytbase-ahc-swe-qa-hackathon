@@ -29,6 +29,8 @@ export class World {
   private readonly rng: Rng;
   private readonly opts: WorldOptions;
 
+  /** Extra telemetry fields injected over the control API: deviceId -> attribute -> fields. */
+  private readonly extras = new Map<string, Map<string, Record<string, unknown>>>();
   private nextIndex = 0;
   private devicesDirty = true;
 
@@ -72,6 +74,7 @@ export class World {
     const drone = this.drones.get(id);
     if (!drone) return false;
     this.drones.delete(id);
+    this.extras.delete(id);
     this.docks.delete(drone.dockId);
     this.devicesDirty = true;
     return true;
@@ -99,6 +102,16 @@ export class World {
     this.wind = { speed: 3, direction: 2 };
     for (const d of this.drones.values()) d.reset();
     for (const d of this.docks.values()) d.reset();
+  }
+
+  /** Make a device report extra fields, on a known attribute or a new one. `null` removes them. */
+  setExtra(deviceId: string, attribute: string, fields: Record<string, unknown> | null): boolean {
+    if (!this.drones.has(deviceId) && !this.docks.has(deviceId)) return false;
+    const byAttribute = this.extras.get(deviceId) ?? new Map<string, Record<string, unknown>>();
+    if (fields) byAttribute.set(attribute, fields);
+    else byAttribute.delete(attribute);
+    this.extras.set(deviceId, byAttribute);
+    return true;
   }
 
   setSpeed(n: number): void {
@@ -144,6 +157,7 @@ export class World {
         out.push({ topic: t(drone.id, 'heartbeat'), payload: drone.heartbeat(now) });
         out.push({ topic: t(drone.id, 'battery'), payload: drone.batteryPayload() });
         out.push({ topic: t(drone.id, 'flight_status'), payload: drone.flightStatus() });
+        out.push({ topic: t(drone.id, 'camera'), payload: drone.camera() });
       }
       for (const alert of drone.drainAlerts()) out.push({ topic: t(drone.id, 'alerts'), payload: alert });
     }
@@ -157,7 +171,20 @@ export class World {
       }
     }
 
-    return out;
+    return this.withExtras(out, slow).map((m) => ({ ...m, sentAt: now }));
+  }
+
+  private withExtras(messages: PublishMessage[], slow: boolean): PublishMessage[] {
+    for (const [deviceId, byAttribute] of this.extras) {
+      for (const [attribute, fields] of byAttribute) {
+        const name = `${this.opts.orgId}/${deviceId}/telemetry/${attribute}`;
+        const existing = messages.find((m) => m.topic === name);
+        if (existing) existing.payload = { ...(existing.payload as object), ...fields };
+        // A new attribute, or one not due this tick: publish on the slow tick.
+        else if (slow) messages.push({ topic: name, payload: { ...fields } });
+      }
+    }
+    return messages;
   }
 
   private updateWind(dt: number): void {

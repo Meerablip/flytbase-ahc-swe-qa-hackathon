@@ -13,7 +13,8 @@ const cesiumBuildRootPath = path.join(cesiumRoot, 'Build');
 const cesiumBuildPath = path.join(cesiumBuildRootPath, 'Cesium/');
 
 export default defineConfig({
-  plugins: [react(), cesium({ cesiumBuildRootPath, cesiumBuildPath })],
+  // rebuildCesium bundles Cesium with the cockpit's lazy chunk, so incident pages do not download it.
+  plugins: [react(), cesium({ rebuildCesium: true, cesiumBuildRootPath, cesiumBuildPath })],
   server: { port: 5173 },
   test: {
     environment: 'jsdom',

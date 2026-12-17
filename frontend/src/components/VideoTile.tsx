@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { operatorKey } from '../operatorKey';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 import { playWhep, type WhepState } from './whep';
@@ -17,7 +18,7 @@ export function VideoTile() {
   useEffect(() => {
     const el = videoRef.current;
     if (!enabled || !el || !video?.url) return;
-    return playWhep(video.url, el, setState);
+    return playWhep(video.url, el, setState, { token: operatorKey.get() });
   }, [enabled, video?.url]);
 
   const label = !enabled ? 'off' : state === 'playing' ? 'live' : state;

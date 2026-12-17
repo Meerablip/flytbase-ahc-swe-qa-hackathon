@@ -3,6 +3,9 @@ import { ORG_ID } from '@cockpit/protocol';
 const env = process.env;
 
 export const config = {
+  operatorKey: env.OPERATOR_KEY ?? 'flytbase-ops',
+  dataDir: env.DATA_DIR ?? 'data',
+  stillAfterMs: Number(env.STILL_AFTER_SECONDS ?? 600) * 1000,
   port: Number(env.PORT ?? 4000),
   simSharedSecret: env.SIM_SHARED_SECRET ?? 'sim-secret',
   simUrl: env.SIM_URL ?? 'http://localhost:4100',

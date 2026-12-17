@@ -1,9 +1,20 @@
-export type WhepState = 'connecting' | 'playing' | 'reconnecting';
+export type WhepState = 'connecting' | 'playing' | 'stale' | 'reconnecting';
+
+export interface WhepOptions {
+  /** Sent as a bearer token; the video server checks it with the backend. */
+  token?: string;
+  /** Called whenever new frames have been decoded. */
+  onFrame?: () => void;
+}
 
 const RETRY_MS = 1500;
+const CHECK_MS = 500;
+/** No new frame for this long and the picture is no longer called live. */
+const STALE_MS = 2000;
+/** And after this long the session is torn down and opened again. */
 const STALL_MS = 4000;
 
-function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 3000): Promise<void> {
+export function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 3000): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
@@ -19,48 +30,62 @@ function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 3000): Promise<v
   });
 }
 
-async function openSession(url: string, video: HTMLVideoElement, onPlaying: () => void): Promise<RTCPeerConnection> {
+async function openSession(url: string, token?: string): Promise<{ pc: RTCPeerConnection; stream: () => MediaStream | null }> {
   const pc = new RTCPeerConnection({ iceServers: [] });
-  pc.addTransceiver('video', { direction: 'recvonly' });
-  pc.ontrack = (e) => {
-    video.srcObject = e.streams[0] ?? new MediaStream([e.track]);
-    void video.play().catch(() => undefined);
-    onPlaying();
-  };
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitForIceGathering(pc);
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/sdp' },
-    body: pc.localDescription?.sdp ?? offer.sdp,
-  });
-  if (!res.ok) {
+  try {
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    // Held, not attached: only the caller knows whether this session is still wanted.
+    let received: MediaStream | null = null;
+    pc.ontrack = (e) => {
+      received = e.streams[0] ?? new MediaStream([e.track]);
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/sdp', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: pc.localDescription?.sdp ?? offer.sdp,
+    });
+    if (!res.ok) throw new Error(`WHEP ${res.status}`);
+    await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
+    return { pc, stream: () => received };
+  } catch (e) {
     pc.close();
-    throw new Error(`WHEP ${res.status}`);
+    throw e;
   }
-  await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
-  return pc;
+}
+
+/** Frames decoded so far. Unlike the video element's clock, this stops when the picture stops. */
+async function framesDecoded(pc: RTCPeerConnection): Promise<number> {
+  let frames = 0;
+  (await pc.getStats()).forEach((r: { type: string; framesDecoded?: number }) => {
+    if (r.type === 'inbound-rtp' && typeof r.framesDecoded === 'number') frames += r.framesDecoded;
+  });
+  return frames;
 }
 
 /**
  * Plays a WHEP stream and keeps it alive: any failure (path missing, peer
  * connection dropped, frames stalled) triggers a reconnect after a short pause,
- * forever, until the returned cleanup runs. That is what makes video faults
- * injected from the dashboard recover on their own.
+ * forever, until the returned cleanup runs. `playing` is only reported while
+ * new frames are actually reaching the screen.
  */
-export function playWhep(url: string, video: HTMLVideoElement, onState: (s: WhepState) => void): () => void {
+export function playWhep(
+  url: string,
+  video: HTMLVideoElement,
+  onState: (s: WhepState) => void,
+  opts: WhepOptions = {},
+): () => void {
   let pc: RTCPeerConnection | null = null;
   let cancelled = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let stallTimer: ReturnType<typeof setInterval> | null = null;
-  let lastTime = -1;
-  let lastProgress = Date.now();
+  let watchTimer: ReturnType<typeof setInterval> | null = null;
   let first = true;
 
   const closePc = () => {
-    if (stallTimer) clearInterval(stallTimer);
-    stallTimer = null;
+    if (watchTimer) clearInterval(watchTimer);
+    watchTimer = null;
     pc?.close();
     pc = null;
   };
@@ -75,17 +100,43 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     }, RETRY_MS);
   };
 
-  const watchStall = () => {
-    lastTime = -1;
-    lastProgress = Date.now();
-    stallTimer = setInterval(() => {
-      if (video.currentTime !== lastTime) {
-        lastTime = video.currentTime;
-        lastProgress = Date.now();
-      } else if (Date.now() - lastProgress > STALL_MS) {
-        scheduleRetry();
-      }
-    }, 1000);
+  /** Frames the video element has put on screen. */
+  let shown = 0;
+  let frameHandle: number | null = null;
+  const canCountShown = typeof video.requestVideoFrameCallback === 'function';
+  const countShown = () => {
+    frameHandle = video.requestVideoFrameCallback(() => {
+      shown += 1;
+      countShown();
+    });
+  };
+  if (canCountShown) countShown();
+
+  const watch = (session: RTCPeerConnection) => {
+    let lastShown = shown;
+    let lastDecoded = 0;
+    let started = false;
+    let lastProgress = Date.now();
+    watchTimer = setInterval(() => {
+      void framesDecoded(session).then((decoded) => {
+        if (session !== pc) return;
+        // What is on screen is what counts. A hidden tab draws nothing, so fall back to decoding there.
+        const progressed = canCountShown && !document.hidden ? shown > lastShown : decoded > lastDecoded;
+        lastShown = shown;
+        lastDecoded = decoded;
+        if (progressed) {
+          started = true;
+          lastProgress = Date.now();
+          opts.onFrame?.();
+          onState('playing');
+          return;
+        }
+        if (video.paused) void video.play().catch(() => undefined);
+        const quiet = Date.now() - lastProgress;
+        if (quiet > STALL_MS) scheduleRetry();
+        else if (quiet > STALE_MS && started) onState('stale');
+      });
+    }, CHECK_MS);
   };
 
   const connect = async () => {
@@ -93,18 +144,19 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     onState(first ? 'connecting' : 'reconnecting');
     first = false;
     try {
-      const next = await openSession(url, video, () => {
-        onState('playing');
-        watchStall();
-      });
+      const session = await openSession(url, opts.token);
+      const next = session.pc;
       if (cancelled) {
         next.close();
         return;
       }
       pc = next;
-      pc.onconnectionstatechange = () => {
-        if (pc && ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) scheduleRetry();
+      video.srcObject = session.stream();
+      void video.play().catch(() => undefined);
+      next.onconnectionstatechange = () => {
+        if (next === pc && ['failed', 'disconnected', 'closed'].includes(next.connectionState)) scheduleRetry();
       };
+      watch(next);
     } catch {
       scheduleRetry();
     }
@@ -116,6 +168,7 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     cancelled = true;
     if (retryTimer) clearTimeout(retryTimer);
     closePc();
+    if (frameHandle !== null) video.cancelVideoFrameCallback(frameHandle);
     video.srcObject = null;
   };
 }
