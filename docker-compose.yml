@@ -95,5 +95,24 @@ services:
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
     restart: unless-stopped
 
+  # The testing system: robot users that keep checking the running app.
+  # Its page is on this computer only, since it holds the operator key.
+  qa:
+    build: ./qa
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    ports:
+      - "127.0.0.1:4200:4200"
+    environment:
+      QA_PROXY: "1"
+      QA_FRONTEND: frontend:80
+      OPERATOR_KEY: ${OPERATOR_KEY:-flytbase-ops}
+    shm_size: 1gb
+    init: true
+    restart: unless-stopped
+
 volumes:
   incident-data:

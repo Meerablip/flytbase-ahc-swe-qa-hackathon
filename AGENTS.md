@@ -18,6 +18,7 @@ package. No auth, no database, no external accounts. Nothing persists between re
 | `simulator/src/` | Drone and dock state machines, telemetry publisher | Node 20, socket.io-client | `index.ts` → `world.ts`, `drone.ts` |
 | `frontend/src/` | Cockpit UI | React 18, Vite 5, Cesium, Zustand 5 | `main.tsx` → `pages/CockpitPage.tsx` |
 | `video/` | MediaMTX config and four bundled clips in `samples/` | MediaMTX + ffmpeg | `mediamtx.yml` |
+| `qa/` | Testing system: robot users against the running app, dashboard on :4200. Imports no product code; not an npm workspace | Playwright, tsx | `src/main.ts`, see `qa/README.md` |
 
 Key files:
 
@@ -47,7 +48,7 @@ npm test                                  # unit tests: protocol, backend, simul
 npm run typecheck                         # tsc for the same four
 ```
 
-Ports: cockpit 4010, backend 4000, WHEP 8889, RTSP 8554, WebRTC media 8189.
+Ports: cockpit 4010, backend 4000, WHEP 8889, RTSP 8554, WebRTC media 8189, testing dashboard 4200.
 
 ## How to verify a change
 

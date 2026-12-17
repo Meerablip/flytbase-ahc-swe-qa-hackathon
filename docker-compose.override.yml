@@ -44,6 +44,17 @@ services:
         - path: ./package-lock.json
           action: rebuild
 
+  qa:
+    environment:
+      QA_FRONTEND: frontend:5173
+    develop:
+      watch:
+        - path: ./qa/src
+          target: /app/src
+          action: sync+restart
+        - path: ./qa/package.json
+          action: rebuild
+
   frontend:
     build:
       target: dev

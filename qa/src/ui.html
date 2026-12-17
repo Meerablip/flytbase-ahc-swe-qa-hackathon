@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Incident tester</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa1ae; --good:#2fbf71; --bad:#ff5a4f; --warn:#fdb022; --blue:#5b7ee5; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--line); }
+  #verdict { display:flex; gap:14px; align-items:center; }
+  #dot { width:18px; height:18px; border-radius:50%; background:var(--muted); flex:none; }
+  h1 { margin:0; font-size:24px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 8px; }
+  p { margin:0; }
+  .muted { color:var(--muted); }
+  button, a.button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; text-decoration:none; }
+  button[aria-pressed="true"] { border-color:var(--warn); color:var(--warn); }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; }
+  .notice { margin:12px 20px 0; padding:10px 14px; border:1px solid var(--warn); border-radius:6px; color:var(--warn); }
+  #areas { display:flex; flex-wrap:wrap; gap:8px; padding:14px 20px; }
+  .area { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--muted); border-radius:6px; padding:6px 12px; min-width:118px; }
+  .area.good { border-left-color:var(--good); }
+  .area.bad { border-left-color:var(--bad); background:#2a1716; }
+  main { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:20px; padding:0 20px 24px; align-items:start; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  #screens { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-start; }
+  figure { max-width:100%; margin:0; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px; }
+  figure img { display:block; max-height:250px; max-width:100%; border-radius:4px; }
+  figcaption { font-size:12px; color:var(--muted); padding-top:4px; }
+  #log { list-style:none; margin:0; padding:10px; max-height:300px; overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:8px; }
+  #log li { padding:2px 0; }
+  #log li.fail { color:var(--bad); }
+  .finding { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:8px; padding:12px; margin-bottom:10px; }
+  .finding.confirmed { border-left-color:var(--bad); }
+  .finding.resolved { border-left-color:var(--good); opacity:.6; }
+  .finding h3 { margin:0 0 4px; font-size:16px; }
+  .tag { font-size:11px; text-transform:uppercase; border:1px solid currentColor; border-radius:99px; padding:1px 8px; margin-left:6px; vertical-align:middle; }
+  .suspected .tag, .intermittent .tag { color:var(--warn); }
+  .confirmed .tag { color:var(--bad); }
+  .resolved .tag { color:var(--good); }
+  details { margin-top:6px; }
+  summary { cursor:pointer; color:var(--blue); }
+  details img { max-width:100%; max-height:460px; border:1px solid var(--line); border-radius:4px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <div id="verdict" role="status">
+    <span id="dot"></span>
+    <div><h1 id="title">Starting…</h1><p class="muted" id="sub"></p></div>
+  </div>
+  <div class="controls">
+    <button id="pause">Pause</button>
+    <button id="deepNow" title="Also freezes video and cuts live data once, for everyone using the app">Deep check next</button>
+    <button id="deep" aria-pressed="false" title="Every other round breaks video and data for everyone using the app">Deep checks</button>
+    <button id="clear">Clear results</button>
+    <a class="button" href="/report" target="_blank">View report</a>
+    <a class="button" href="/report?download=1">Download report</a>
+  </div>
+</header>
+<div class="notice" id="faults" hidden></div>
+<section id="areas" aria-label="Areas checked"></section>
+<main>
+  <div>
+    <h2>Robot users, live</h2>
+    <div id="screens"></div>
+    <h2 style="margin-top:18px">What they are doing</h2>
+    <ul id="log"></ul>
+  </div>
+  <div>
+    <h2>Problems found</h2>
+    <div id="findings"></div>
+  </div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props = {}, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children.filter((c) => c != null));
+    return node;
+  };
+  const send = (action) => fetch('/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) });
+  let state;
+  $('pause').onclick = () => send(state.paused ? 'resume' : 'pause');
+  $('deep').onclick = () => send(state.deep ? 'deep-off' : 'deep-on');
+  $('deepNow').onclick = () => { send('deep-now'); $('deepNow').textContent = 'Deep check queued'; setTimeout(() => ($('deepNow').textContent = 'Deep check next'), 4000); };
+  $('clear').onclick = () => confirm('Forget all results so far?') && send('clear');
+
+  const TITLES = {
+    healthy: ['Healthy', 'var(--good)'],
+    broken: ['Broken', 'var(--bad)'],
+    suspected: ['Possible problem', 'var(--warn)'],
+    checking: ['Checking…', 'var(--blue)'],
+    unreachable: ['App not reachable', 'var(--bad)'],
+  };
+
+  // Cards are kept between updates so an opened one stays open.
+  const cards = new Map();
+  function card(f) {
+    let c = cards.get(f.id);
+    if (!c) {
+      const title = el('h3');
+      const detail = el('p');
+      const meta = el('p', { className: 'muted' });
+      const steps = el('ol');
+      const stepsTitle = el('summary');
+      const more = el('details', {}, stepsTitle, steps);
+      const picture = f.evidence ? el('details', {}, el('summary', { textContent: 'Screen when it was found' }), el('img', { alt: 'Screen when the problem was found', loading: 'lazy', src: '/evidence/' + encodeURIComponent(f.evidence) })) : null;
+      const node = el('article', {}, title, detail, meta, more, picture);
+      c = { node, title, detail, meta, steps, stepsTitle, shown: '' };
+      cards.set(f.id, c);
+    }
+    const signature = JSON.stringify([f.status, f.seen, f.minimal, f.cleanRounds]);
+    if (c.shown !== signature) {
+      c.shown = signature;
+      c.node.className = 'finding ' + f.status;
+      c.title.replaceChildren(f.title, el('span', { className: 'tag', textContent: f.status === 'resolved' ? 'gone' : f.status }));
+      c.detail.textContent = f.detail;
+      c.meta.textContent = `${f.area} · noticed ${f.after} s into round ${f.round} · seen ${f.seen}×`;
+      const list = f.minimal || f.steps;
+      c.stepsTitle.textContent = f.minimal ? `Steps to reproduce (${list.length})` : `What happened before it (${list.length})`;
+      c.steps.replaceChildren(...list.map((s) => el('li', { textContent: s })));
+    }
+    return c.node;
+  }
+
+  function render(s) {
+    state = s;
+    const [title, colour] = TITLES[s.status];
+    $('title').textContent = title;
+    $('dot').style.background = colour;
+    const checks = s.areas.reduce((n, a) => n + a.checks, 0);
+    const open = s.findings.filter((f) => f.status !== 'resolved').length;
+    $('sub').textContent = `${open} open problem${open === 1 ? '' : 's'} · round ${s.current.n}: ${s.current.kind} · ${s.completed} full rounds · ${checks} checks`;
+    $('pause').textContent = s.paused ? 'Resume' : 'Pause';
+    $('deep').setAttribute('aria-pressed', s.deep);
+    $('deep').textContent = s.deep ? 'Deep checks: on' : 'Deep checks: off';
+    $('faults').hidden = !s.faults.length;
+    $('faults').textContent = `An environment fault is active (${s.faults.join(', ')}). It affects everyone using the app.`;
+    $('areas').replaceChildren(...s.areas.map((a) => el('div', { className: 'area ' + (a.problems ? 'bad' : a.checks ? 'good' : ''), title: a.covers },
+      el('strong', { textContent: a.name }),
+      el('div', { className: 'muted', textContent: a.problems ? `${a.problems} problem${a.problems > 1 ? 's' : ''}` : a.checks ? `${a.checks} checks passed` : 'not tested yet' }))));
+
+    const have = new Set();
+    for (const r of s.robots) {
+      have.add(r.who);
+      let figure = document.getElementById('screen-' + r.who);
+      if (!figure) {
+        figure = el('figure', { id: 'screen-' + r.who }, el('img', { alt: `${r.name}'s screen` }), el('figcaption', { textContent: `${r.name} · ${r.role}` }));
+        $('screens').append(figure);
+      }
+      figure.firstChild.src = `/screen/${r.who}?t=${Date.now() >> 11}`;
+    }
+    for (const figure of [...$('screens').children]) if (!have.has(figure.id.slice(7))) figure.remove();
+
+    $('log').replaceChildren(...s.log.map((l) => el('li', { className: l.text.startsWith('✗') ? 'fail' : '', textContent: `${new Date(l.at).toLocaleTimeString()}  ${l.text}` })));
+
+    if (!s.findings.length) {
+      cards.clear();
+      $('findings').replaceChildren(el('p', { className: 'muted', textContent: s.completed ? 'Nothing wrong found.' : 'Nothing found yet.' }));
+    } else {
+      const nodes = s.findings.map(card);
+      if (nodes.some((n, i) => $('findings').children[i] !== n)) $('findings').replaceChildren(...nodes);
+    }
+    document.title = `${title} · Incident tester`;
+  }
+  new EventSource('/events').onmessage = (e) => render(JSON.parse(e.data));
+</script>
+</body>
+</html>
