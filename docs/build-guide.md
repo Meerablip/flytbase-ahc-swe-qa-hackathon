@@ -17,6 +17,11 @@ Status as of 17 December 2026. These are working notes for you: the source for t
 9. [Requirements status](#9-requirements-status)
 10. [For the design document and video](#10-for-the-design-document-and-video)
 11. [What is left](#11-what-is-left)
+12. [A tour of the app](#12-a-tour-of-the-app-in-simple-words)
+13. [Docker](#13-docker-what-it-is-and-what-we-added)
+14. [Where to present it](#14-where-do-i-present-it)
+15. [Everything not done, odd or missing](#15-everything-not-done-odd-or-missing)
+16. [The whole story](#16-the-whole-story-start-to-end)
 
 ---
 
@@ -647,3 +652,182 @@ The build, the bugs, the scoring and the drafts are done and on your fork. The r
 ### Not being done
 
 Real phone and tablet check, low-data mode, alert for a searcher who stops, revocable invites. The design document lists them as limits or next steps.
+
+---
+
+## 12. A tour of the app, in simple words
+
+Think of it as three places: the **drone team's screen** (cockpit), the **shared incident screen** everyone uses, and the **record** afterwards. Two extra pages are for us: the **control panel** (to poke the app) and the **testing page** (to watch it being tested).
+
+```
+ Cockpit (4010) --Start incident--> Incident screen <--invite link-- everyone else
+      |                                   |
+      |                              End incident
+      v                                   v
+ Past incidents ------------------> Review (the record)
+
+ Control panel (4000/dashboard): fly drones, faults, BUGS
+ Testing page  (4200): is the app healthy?
+```
+
+### Before a demo
+
+1. Open the testing page and press **Pause**. Otherwise the robots keep flying drone 2 and filling **Past incidents** with their practice runs.
+2. Press **Resume** before you demonstrate a bug. Give it a minute or two to say Healthy.
+
+### The walk-through
+
+| # | Where you are | What to click | What you should see |
+|---|---|---|---|
+| 1 | http://localhost:4010 | Type the key `flytbase-ops` | A map with drones |
+| 2 | Cockpit | Pick **Drone 1**, then **Start incident**, type a title and your name | The incident screen. You are the owner |
+| 3 | **Incident** tab | Copy the invite link | |
+| 4 | A private window | Paste the link, name, role **Fire**, **Join** | Both people appear in **People** |
+| 5 | Under the map | **Place me**, then tap the map | A dot with your name, also on the other screen |
+| 6 | Under the map | **Mark** → choose a kind → tap the map → name it → **Save** | The mark appears for everyone |
+| 7 | **Messages** tab | Write and send. Then send one as **urgent** | The other screen turns red until **Acknowledge** |
+| 8 | Under the map | **Ask drone**, tap a spot, send | The owner can **Accept**, then **Done** |
+| 9 | **Drones** tab | Choose a drone | Live video, battery, height, all labelled Live |
+| 10 | **Places** tab | **Rename** a mark | A new version on both screens |
+| 11 | **People** tab | Look | Who is here, how far, whether they are inside the area |
+| 12 | **Incident** tab | **Set radius**; then **Hand over** to the other person | A banner; ownership moves |
+| 13 | **Incident** tab (owner) | **End incident** | Everyone else loses access and video |
+| 14 | Cockpit → **Past incidents** | Open the newest one, press **Play** | The whole incident replayed |
+
+To show "old information is never shown as live": control panel → **Faults** → **Freeze** or **Drop telemetry**, then watch the labels change. Turn it off afterwards.
+
+---
+
+## 13. Docker: what it is and what we added
+
+**In simple words:** Docker runs each part of the project in its own small box (a container), with everything that part needs already inside. So the whole thing starts with one command on any computer that has Docker.
+
+| Container | What is inside | Came with the starter? |
+|---|---|---|
+| `frontend` | The screens (port 4010) | Yes |
+| `backend` | The server and control panel (port 4000) | Yes |
+| `simulator` | The pretend drones | Yes |
+| `video` | The video server | Yes |
+| `qa` | **The testing system**: Chrome, the iPhone browser engine and the robots (port 4200) | **No, we added it** |
+
+### What we added or changed
+
+| Change | Why | File |
+|---|---|---|
+| A new `qa` service and its own image | The tester starts with the app; nothing to install | `docker-compose.yml`, `qa/Dockerfile` |
+| Testing page reachable from this computer only | The tester holds the operator key | `docker-compose.yml` |
+| A saved volume, `incident-data` | Incident records survive restarts | `docker-compose.yml` |
+| Settings `OPERATOR_KEY`, `DATA_DIR`, `STILL_AFTER_SECONDS` | Key, where records go, when someone counts as not moving | `docker-compose.yml`, `.env.example` |
+| Video server asks the backend who may watch | Video stops when access stops | `video/mediamtx.yml` |
+| Development settings for the tester | Code changes reload | `docker-compose.override.yml` |
+
+### Commands
+
+| To do this | Command |
+|---|---|
+| Start everything | `docker compose up --build -d` |
+| Stop (records are kept) | `docker compose down` |
+| Stop and **erase all records, for good** | `docker compose down -v` |
+| Stop only the testing system | `docker compose stop qa` |
+| See what the tester is saying | `docker compose logs -f qa` |
+
+The first build takes a few minutes. The images are large, mostly the tester (about 2.7 GB, because it holds two browsers).
+
+---
+
+## 14. Where do I present it?
+
+**On your own computer (localhost). That is enough.**
+
+- The assignment asks for two things: a design document and a video. It does not ask for a website or a hosted app, and says they do not review the code.
+- So: run it on your laptop, **record your screen**, upload the video as a link.
+- Do **not** put it on the internet as it is: the key is the default one and there is no HTTPS.
+- A real phone cannot join as it is set up, because the links point to `localhost`, which means "this computer". Use a private window as the second person.
+- If there is a later live interview, the same laptop and the same command work.
+
+---
+
+## 15. Everything not done, odd or missing
+
+### In the product
+
+| Gap | In simple words |
+|---|---|
+| Real phones | Not tried. Location and camera need HTTPS |
+| Weak networks | It reconnects and sends later, but has no low-data mode, and may call a slow connection "disconnected" too quickly |
+| A searcher who stops moving | Shown on screen, but nobody is alerted |
+| Vibrate and read aloud | Built, never checked on a device |
+| Voice notes and phone camera | Checked only with pretend microphone and camera |
+| Invite links | Cannot be cancelled while the incident runs |
+| Accounts | None; anyone with the link and a name can join |
+| Video that runs behind | Not detected (a frozen one is) |
+| The old cockpit screen | Its readings have no Live / Stale labels |
+| The record | Tampering shows, but someone with the server's disk could still change files |
+| Size | One server, files instead of a database; not tested with many people |
+
+### What the robots never do (so the tester cannot catch faults there)
+
+| Never exercised |
+|---|
+| Drawing a line or a search sector; assigning people to anything |
+| Redrawing a mark; moving the affected area on the map |
+| Pinning a place to a message; **Share this view**; hand-over note |
+| **Stay on me**; declining or finishing a drone request |
+| Replay controls, search and filters, print, download, the list of past incidents |
+| Most of the cockpit and control panel (they only start an incident there) |
+
+This is the most useful list for "what would you do next". The unseen bug that got through was in the first row.
+
+### Other limits of the tester
+
+- Only notices what breaks a rule. It does not compare pictures, so an ugly but working screen passes.
+- "Usability" means button size and keyboard use only.
+- "Long running" means minutes, not days. It never restarts the server.
+- It finds things by hidden name tags in our screens.
+- The same author wrote the app, the tester and 15 of the bugs.
+- It can raise a false alarm (section 7 lists the ones found and fixed).
+
+### Odd things seen and not explained
+
+| What happened | How often | Status |
+|---|---|---|
+| The **Stop my live video** button did not appear within 12 seconds | Once, during a run with a bug on | Not investigated. Stayed "suspected" |
+| A late joiner's page took more than 7 seconds to load | Once, with all bugs off | Cleared by itself; probably a busy computer |
+
+### Housekeeping
+
+- Most of the saved incidents are the tester's practice runs (about 200). Erase them only if you do not need any records (section 13).
+- Setting up from a fresh copy of your fork has not been tried.
+
+---
+
+## 16. The whole story, start to end
+
+Section 8 lists the steps. This is **why** things turned out as they did.
+
+| Moment | What was decided | Why |
+|---|---|---|
+| The start | Read and explain the code first; change nothing | To understand the starter before touching it |
+| Planning | Build every requirement rather than a cut-down list | Your call |
+| First real bug report | You sent a screenshot of the map spilling over | Checking by eye still finds things |
+| Testing system | Not a terminal tool: a web page that keeps watching | Your call: it should be easy to use and catch faults as they appear |
+| Testing system | No AI inside it | Your call: cost and repeatability. Robot users and rules instead |
+| Bugs | A button that really breaks the app, not a pretend alarm | Your call |
+| Scoring | Switch on each bug and time the tester | To prove it, not claim it |
+| First score | 14 of 15 | Fixed the contrast check, then 15 of 15 |
+| Fair test | A second agent wrote two bugs blind | One missed, one caught in one run of two |
+| Along the way | The tester found a real privacy leak; fixed | The best evidence it works |
+
+## Are we done?
+
+| | Status |
+|---|---|
+| The product | **Done**, with the gaps in section 15 |
+| The testing system | **Done** |
+| The bugs and scoring | **Done** |
+| Code pushed to your fork | **Done** |
+| Design document | **Drafted**: you edit it and export to PDF, 2 pages at most |
+| Video | **Script ready**: you record it |
+| Submitting | **You**, by 10:49 on 18 December |
+
+**The project is built. The submission is not finished until the document and video are uploaded.**
