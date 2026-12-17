@@ -152,8 +152,10 @@ export function attachIncidentSocket(io: Server, store: IncidentStore, opts: Inc
       const ids = Array.isArray(body?.ids) ? body.ids.slice(0, 500) : [];
       for (const id of ids) {
         const post = board.receipt(incidentId, participantId, String(id), kind);
-        // Receipts matter to the author and the owner, not to the whole incident.
-        if (post) nsp.to([person(post.from), person(participantId), owners(incidentId)]).emit(BOARD_EVENTS.POST, post);
+        if (!post) continue;
+        // Receipts matter to the author, and to the owner only for posts everyone can read.
+        const also = post.to === 'all' ? [owners(incidentId)] : [];
+        nsp.to([person(post.from), person(participantId), ...also]).emit(BOARD_EVENTS.POST, post);
       }
     });
 
