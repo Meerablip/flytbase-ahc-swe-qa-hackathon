@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type { Board, CommandAck, Marker, Post } from '@cockpit/protocol';
+import { bug } from './bugs';
 import { Rejected, type LocalMedia } from './media';
+import { newId } from './session';
 
 /** Something the user did that the server has not confirmed yet. */
 export interface Pending {
@@ -11,6 +13,8 @@ export interface Pending {
   summary: string;
   media?: LocalMedia;
   createdAt: number;
+  /** Written while there was no signal. */
+  offline?: boolean;
   /** Set when the server refused it; it will not be retried. */
   failed?: string;
 }
@@ -99,6 +103,10 @@ export async function flushOutbox(
         continue;
       }
       const result = await act(item.event, item.body);
+      if (result.ok && item.offline && item.media === undefined && bug('duplicate-resend')) {
+        const body = item.body as { id?: string };
+        if (body.id) await act(item.event, { ...body, id: newId() });
+      }
       if (result.ok) remove(item.id);
       else if (result.retry) return;
       else fail(item.id, result.error ?? 'refused');

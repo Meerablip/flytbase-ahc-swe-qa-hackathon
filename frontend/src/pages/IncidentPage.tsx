@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { BOARD_EVENTS, freshness, HANDOVER_EVENTS, INCIDENT_EVENTS, MARKER_KINDS } from '@cockpit/protocol';
 import type { CommandAck, Marker, Post, PostDraft, RequestStatus, ViewSnapshot } from '@cockpit/protocol';
 import { flushOutbox, useBoard } from '../incident/boardStore';
+import { bug } from '../incident/bugs';
 import { Cameras, useMyCamera } from '../incident/components/Cameras';
 import { CatchUp } from '../incident/components/CatchUp';
 import { Composer, type ComposerSeed, type NearbyGroup } from '../incident/components/Composer';
@@ -26,6 +27,17 @@ type Picking = 'me' | 'area' | 'pin' | null;
 const TABS: Array<[Tab, string]> = [['drones', 'Drones'], ['messages', 'Messages'], ['places', 'Places'], ['people', 'People'], ['incident', 'Incident']];
 /** Urgent messages older than this do not interrupt someone who joins late. */
 const URGENT_FOR_MS = 15 * 60_000;
+
+/** The memory-leak bug: things added on every tick and never taken away. */
+const kept: number[][] = [];
+function leak(): void {
+  for (let i = 0; i < 8; i++) {
+    const node = document.createElement('span');
+    node.hidden = true;
+    document.body.append(node);
+  }
+  kept.push(new Array(40_000).fill(Math.random()));
+}
 
 function Message({ title, detail }: { title: string; detail: string }) {
   return (
@@ -70,7 +82,10 @@ export function IncidentPage() {
 
   // Freshness changes with time even when nothing arrives.
   useEffect(() => {
-    const t = setInterval(() => setTick((n) => n + 1), 500);
+    const t = setInterval(() => {
+      setTick((n) => n + 1);
+      if (bug('memory-leak')) leak();
+    }, 500);
     return () => clearInterval(t);
   }, []);
 
@@ -249,8 +264,9 @@ export function IncidentPage() {
     )
     .sort((a, b) => a.at - b.at);
   const ack = (id: string) => {
-    setDismissed((d) => [...d, id]);
-    emit(BOARD_EVENTS.RECEIPT, { ids: [id], kind: 'ack' });
+    const ids = bug('ack-all') ? [id, ...waitingUrgent.map((p) => p.id)] : [id];
+    setDismissed((d) => [...d, ...ids]);
+    emit(BOARD_EVENTS.RECEIPT, { ids, kind: 'ack' });
   };
 
   /** Changes to the rules on the ground that happened while this page was open. */
@@ -292,7 +308,7 @@ export function IncidentPage() {
 
   const sendPost = (next: PostDraft, media: LocalMedia | undefined) => {
     const summary = next.text || (next.requestType ? 'Request to the drone team' : media ? 'Attachment' : 'Report');
-    useBoard.getState().queue({ id: next.id, event: BOARD_EVENTS.SEND, body: next, summary, media, createdAt: Date.now() });
+    useBoard.getState().queue({ id: next.id, event: BOARD_EVENTS.SEND, body: next, summary, media, createdAt: Date.now(), offline: link !== 'connected' });
   };
   const shareView = (view: ViewSnapshot, photo: string) => compose({ view, photo });
 
@@ -303,7 +319,8 @@ export function IncidentPage() {
   };
   const editMark = (m: Marker, redraw: boolean) => {
     setPicking(null);
-    setDraft({ id: m.id, kind: m.kind, label: m.label, note: m.note, assignedTo: m.assignedTo, baseVersion: m.version, points: redraw ? [] : m.points, naming: !redraw });
+    const assignedTo = bug('edit-unassigns') ? [] : m.assignedTo;
+    setDraft({ id: m.id, kind: m.kind, label: m.label, note: m.note, assignedTo, baseVersion: m.version, points: redraw ? [] : m.points, naming: !redraw });
     toTop();
   };
   const removeMark = (m: Marker) => {

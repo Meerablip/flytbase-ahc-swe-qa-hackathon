@@ -3,9 +3,10 @@
 import { config } from './config.js';
 import { offset } from './geo.js';
 import { present } from './rules.js';
+import { CHECK_ACTIONS } from './checks.js';
 import type { Robot } from './robot.js';
 import { control } from './truth.js';
-import type { Mark, Message, Person, Step, Who, World } from './types.js';
+import type { Area, Mark, Message, Person, Step, Violation, Who, World } from './types.js';
 
 export const CENTRE = { latitude: 18.5613, longitude: 73.6944 };
 const KIND_NAMES = { hazard: 'hazard', staging: 'staging point', nogo: 'no-go area' } as const;
@@ -15,7 +16,10 @@ export interface Stage {
   robot(who: Who): Robot;
   /** Join a robot to the running incident through the invite link. */
   join(who: Who): Promise<void>;
-  note(problem: { rule: string; area: 'Access' | 'Workflow' | 'Catch-up'; title: string; detail: string; who?: Who }): void;
+  note(problem: Violation): Promise<void>;
+  /** Say that something in this area was really looked at. */
+  count(area: Area): void;
+  metric(name: 'delivery' | 'join', ms: number): void;
   checkDrone(who: Who, droneId: string): Promise<void>;
   /** Deal with anything that popped up over a robot's screen. */
   clearPopups(who: Who): Promise<void>;
@@ -37,13 +41,13 @@ export function random(seed: number): Random {
 }
 
 const pick = <T>(list: T[], rng: Random): T | undefined => list[Math.floor(rng() * list.length)];
-const tagFrom = (rng: Random) => Array.from({ length: 4 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.floor(rng() * 31)]).join('');
+export const tagFrom = (rng: Random) => Array.from({ length: 4 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.floor(rng() * 31)]).join('');
 
 const PHRASES = ['Smoke thickening on the north side', 'Hydrant at gate 2 is dry', 'Two people seen near tank 3', 'Road from the east is blocked', 'Wind has turned'];
 const ORDERS = ['Pull back now', 'Hold position', 'Evacuate the east side', 'Stop work near the tanks'];
 const PLACES = ['Tank', 'Valve', 'Drum store', 'Gate', 'Pump house', 'Roof'];
 
-interface Action {
+export interface Action {
   type: string;
   weight: number;
   /** Null when it cannot happen right now. */
@@ -54,7 +58,7 @@ interface Action {
 }
 
 const nameOf = (world: World, who: Who) => world.people.get(who)?.name ?? who;
-const person = (world: World, who: Who): Person | undefined => {
+export const person = (world: World, who: Who): Person | undefined => {
   const p = world.people.get(who);
   return p?.joined && !p.left ? p : undefined;
 };
@@ -63,9 +67,17 @@ const inCharge = (world: World) => online(world).filter((p) => p.owner || p.role
 const activeMarks = (world: World) => world.marks.filter((m) => !m.removed && m.sent);
 const step = (type: string, who: Who, args: Step['args'] = {}): Step => ({ type, who, args });
 
-const tab = (robot: Robot, name: string) => robot.testId(`tab-${name}`).click();
+export const tab = (robot: Robot, name: string) => robot.testId(`tab-${name}`).click();
 
-async function compose(stage: Stage, who: Who, m: { text: string; to: Who | 'all'; urgent: boolean; kind?: 'look'; photo?: boolean; twice?: boolean }): Promise<void> {
+export const newMessage = (from: Who, text: string, more: Partial<Message> = {}): Message => ({
+  tag: text, text, from, to: 'all', urgent: false, request: false, photo: false, sent: false, acked: new Set(), held: new Set(), accepted: false, ...more,
+});
+
+export async function compose(
+  stage: Stage,
+  who: Who,
+  m: { text: string; to: Who | 'all'; urgent: boolean; kind?: 'look'; photo?: boolean; twice?: boolean; onSend?: () => void },
+): Promise<void> {
   const robot = stage.robot(who);
   await tab(robot, 'messages');
   await robot.testId('compose-type').selectOption(m.kind ?? '');
@@ -87,6 +99,7 @@ async function compose(stage: Stage, who: Who, m: { text: string; to: Who | 'all
   }
   await robot.testId('compose-text').fill(m.text);
   await robot.testId('compose-urgent').setChecked(m.urgent);
+  m.onSend?.();
   // An impatient thumb: a second tap must not send it again.
   if (m.twice) await robot.testId('compose-send').dblclick();
   else await robot.testId('compose-send').click();
@@ -114,7 +127,7 @@ const message: Action = {
     const to = s.args.to as Who | 'all';
     if (!from || (to !== 'all' && !person(stage.world, to))) return false;
     const text = s.args.text as string;
-    const m: Message = { tag: text, text, from: s.who, to, urgent: Boolean(s.args.urgent), request: false, photo: Boolean(s.args.photo), sent: false, acked: new Set(), held: new Set(), accepted: false };
+    const m = newMessage(s.who, text, { to, urgent: Boolean(s.args.urgent), photo: Boolean(s.args.photo) });
     await compose(stage, s.who, { ...m, twice: Boolean(s.args.twice) });
     m.sent = from.online;
     stage.world.messages.push(m);
@@ -137,7 +150,7 @@ const request: Action = {
     if (!from) return false;
     const text = s.args.text as string;
     await compose(stage, s.who, { text, to: 'all', urgent: false, kind: 'look' });
-    stage.world.messages.push({ tag: text, text, from: s.who, to: 'all', urgent: false, request: true, photo: false, sent: from.online, acked: new Set(), held: new Set(), accepted: false });
+    stage.world.messages.push(newMessage(s.who, text, { request: true, sent: from.online }));
     return true;
   },
   describe: (world, s) => `${nameOf(world, s.who)} asks the drone team to look somewhere: “${s.args.text}”`,
@@ -169,24 +182,30 @@ async function tapMap(robot: Robot, fx: number, fy: number): Promise<void> {
   const map = robot.testId('incident-map');
   await map.scrollIntoViewIfNeeded();
   const box = (await map.boundingBox())!;
-  await robot.page.mouse.click(box.x + box.width * fx, box.y + box.height * fy);
+  // On a phone the marking bar covers the top of the map, so aim below it.
+  const bar = await robot.page.locator('.map-tool').boundingBox().catch(() => null);
+  const top = bar && bar.y < box.y + box.height / 2 ? Math.max(box.y, bar.y + bar.height) : box.y;
+  await robot.page.mouse.click(box.x + box.width * fx, top + (box.y + box.height - top) * fy);
 }
 
 async function placeMark(robot: Robot, kind: Mark['kind'], label: string, fx: number, fy: number): Promise<void> {
   await robot.testId('mark').click();
   await robot.testId('mark-kind').selectOption(kind);
   const form = robot.testId('mark-form');
+  const shown = (ms: number) => form.waitFor({ timeout: ms }).then(() => true, () => false);
   for (const nudge of [0, 0.09, -0.11]) {
+    if (await form.isVisible()) break;
     const x = fx + nudge;
     if (kind === 'nogo') {
       await tapMap(robot, x, fy);
       await tapMap(robot, x + 0.12, fy);
       await tapMap(robot, x + 0.06, fy + 0.1);
-      if (await robot.testId('mark-next').isEnabled()) await robot.testId('mark-next').click();
+      const next = robot.testId('mark-next');
+      if ((await next.count()) && (await next.isEnabled())) await next.click();
     } else {
       await tapMap(robot, x, fy);
     }
-    if (await form.waitFor({ timeout: 800 }).then(() => true, () => false)) break;
+    if (await shown(2500)) break;
   }
   await robot.testId('mark-label').fill(label);
   await robot.testId('mark-save').click();
@@ -288,7 +307,9 @@ const move: Action = {
   type: 'move',
   weight: 2.5,
   propose(world, rng) {
-    const who = pick(online(world).filter((p) => p.sharing), rng);
+    // Not the medic: the iPhone engine goes on reporting its first position after
+    // the simulated one changes, which would look like a fault in the app.
+    const who = pick(online(world).filter((p) => p.sharing && p.who !== 'medic'), rng);
     return who ? step('move', who.who, { north: Math.round(rng() * 140 - 70), east: Math.round(rng() * 140 - 70) }) : null;
   },
   async run(stage, s) {
@@ -458,7 +479,7 @@ const handover: Action = {
     await heir
       .testId('invite-link')
       .waitFor()
-      .catch(() => stage.note({ rule: 'workflow.handover', area: 'Workflow', title: 'A handover does not give the successor control', detail: `${next.name} took over but has no invite link or controls.`, who: next.who }));
+      .catch(() => void stage.note({ rule: 'workflow.handover', area: 'Workflow', title: 'A handover does not give the successor control', detail: `${next.name} took over but has no invite link or controls.`, who: next.who }));
     return true;
   },
   describe: (world) => `${nameOf(world, 'owner')} hands over to ${nameOf(world, 'commander')}`,
@@ -491,6 +512,12 @@ export const ACTIONS: Record<string, Action> = Object.fromEntries(
   [message, request, accept, mark, rename, remove, radius, move, offline, back, refresh, look, fly, lateJoin, leave, handover, fault].map((a) => [a.type, a]),
 );
 
+// Added on first use: the checks module imports from this one.
+export function actionFor(type: string): Action {
+  for (const a of CHECK_ACTIONS) ACTIONS[a.type] ??= a;
+  return ACTIONS[type];
+}
+
 export const coverageKey = (world: World, s: Step): string => {
   const actor = world.people.get(s.who);
   const condition = actor && actor.joined && !actor.online ? 'while cut off' : present(world).some((p) => !p.online) ? 'with someone cut off' : 'all connected';
@@ -498,12 +525,10 @@ export const coverageKey = (world: World, s: Step): string => {
 };
 
 /** Choose the next thing to do, favouring what has been tried least. */
-export function choose(world: World, rng: Random, tried: Map<string, number>, stepsOffline: number): Step | null {
-  // Nobody stays cut off for ever.
-  if (stepsOffline >= 2) return back.propose(world, rng);
+export function choose(world: World, rng: Random, tried: Map<string, number>, leaveOut: Set<string> = new Set()): Step | null {
   const options: Array<{ step: Step; weight: number }> = [];
   for (const action of Object.values(ACTIONS)) {
-    if (!action.weight) continue;
+    if (!action.weight || leaveOut.has(action.type)) continue;
     const s = action.propose(world, rng);
     if (s) options.push({ step: s, weight: action.weight / Math.sqrt(1 + (tried.get(coverageKey(world, s)) ?? 0)) });
   }

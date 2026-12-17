@@ -62,6 +62,7 @@
 </header>
 <div class="notice" id="faults" hidden></div>
 <section id="areas" aria-label="Areas checked"></section>
+<p class="muted" id="measured" style="padding:0 20px 12px"></p>
 <main>
   <div>
     <h2>Robot users, live</h2>
@@ -135,6 +136,7 @@
     const open = s.findings.filter((f) => f.status !== 'resolved').length;
     $('sub').textContent = `${open} open problem${open === 1 ? '' : 's'} · round ${s.current.n}: ${s.current.kind} · ${s.completed} full rounds · ${checks} checks`;
     $('pause').textContent = s.paused ? 'Resume' : 'Pause';
+    $('measured').textContent = s.measured;
     $('deep').setAttribute('aria-pressed', s.deep);
     $('deep').textContent = s.deep ? 'Deep checks: on' : 'Deep checks: off';
     $('faults').hidden = !s.faults.length;

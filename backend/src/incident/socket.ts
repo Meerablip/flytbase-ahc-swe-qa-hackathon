@@ -1,4 +1,5 @@
 import type { Server } from 'socket.io';
+import { bug } from '../bugs.js';
 import { BOARD_EVENTS, HANDOVER_EVENTS, INCIDENT_EVENTS, INCIDENT_NAMESPACE } from '@cockpit/protocol';
 import type { CommandAck, MarkerDraft, PositionReport, Post, PostDraft, PublishMessage } from '@cockpit/protocol';
 import { BoardService } from './board.js';
@@ -50,7 +51,9 @@ export function attachIncidentSocket(io: Server, store: IncidentStore, opts: Inc
   /** A post goes only to those allowed to see it. */
   const sendPost = (incidentId: string, post: Post) => {
     const to = post.to === 'all' ? room(incidentId) : [...new Set([post.from, ...post.recipients])].map(person);
-    nsp.to(to).emit(BOARD_EVENTS.POST, post);
+    const deliver = () => nsp.to(to).emit(BOARD_EVENTS.POST, post);
+    if (bug('slow-delivery')) setTimeout(deliver, 5000);
+    else deliver();
   };
   const warn = (incidentId: string, moved?: Parameters<BoardService['checkBreaches']>[1]) => {
     for (const post of board.checkBreaches(incidentId, moved)) sendPost(incidentId, post);

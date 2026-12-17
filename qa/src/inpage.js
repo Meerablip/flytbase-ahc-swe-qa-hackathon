@@ -202,7 +202,88 @@
     return res.status;
   }
 
+  // The robots' camera: a picture that moves, so a frozen one can be told apart.
+  const media = navigator.mediaDevices;
+  if (media?.getUserMedia) {
+    const real = media.getUserMedia.bind(media);
+    media.getUserMedia = async (constraints) => {
+      if (!constraints?.video) return real(constraints);
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 240;
+      const g = canvas.getContext('2d');
+      let n = 0;
+      setInterval(() => {
+        n += 1;
+        g.fillStyle = `hsl(${(n * 12) % 360} 70% 40%)`;
+        g.fillRect(0, 0, 320, 240);
+        g.fillStyle = '#fff';
+        g.font = '48px sans-serif';
+        g.fillText(String(n), 40 + (n % 20) * 8, 130);
+      }, 100);
+      return canvas.captureStream(10);
+    };
+  }
+
+  /** Buttons and fields a thumb would struggle to hit (under 24 px either way). */
+  function smallTargets() {
+    return all('button, select, textarea, input:not([type=checkbox]):not([type=radio]):not([type=file]), [role=tab]')
+      .filter((el) => !el.closest('.leaflet-control-container'))
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .filter(({ r }) => r.width > 0 && r.height > 0 && (r.width < 24 || r.height < 24))
+      .map(({ el, r }) => `“${text(el) || el.getAttribute('aria-label') || el.dataset.testid || el.tagName}” ${Math.round(r.width)}×${Math.round(r.height)}`);
+  }
+
+  /**
+   * Button text too close in shade to its own background (WCAG 1.4.3). Measured
+   * from the styles, because the accessibility library gives up on buttons it
+   * believes something overlaps.
+   */
+  function faintButtons() {
+    const rgb = (css) => {
+      const m = css.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/);
+      return m && (m[4] === undefined || Number(m[4]) === 1) ? [+m[1], +m[2], +m[3]] : null;
+    };
+    const light = (c) => {
+      const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const seeThrough = (el) => {
+      for (let n = el; n; n = n.parentElement) if (Number(getComputedStyle(n).opacity) < 1) return true;
+      return false;
+    };
+    return all('button:not(:disabled), [role=tab]').flatMap((el) => {
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      const fore = rgb(s.color);
+      const back = rgb(s.backgroundColor);
+      if (!r.width || !r.height || !text(el) || !fore || !back || s.backgroundImage !== 'none' || s.visibility === 'hidden' || seeThrough(el)) return [];
+      const [hi, lo] = [light(fore), light(back)].sort((a, b) => b - a);
+      const ratio = (hi + 0.05) / (lo + 0.05);
+      const size = parseFloat(s.fontSize);
+      const needed = size >= 24 || (size >= 18.66 && Number(s.fontWeight) >= 700) ? 3 : 4.5;
+      return ratio < needed ? [`“${text(el)}” ${ratio.toFixed(1)}:1`] : [];
+    });
+  }
+
+  /** How long a recording is, and how loud at its loudest. */
+  async function audio(src) {
+    try {
+      const data = await (await fetch(src)).arrayBuffer();
+      const context = new OfflineAudioContext(1, 1, 44100);
+      const buffer = await context.decodeAudioData(data);
+      let peak = 0;
+      for (const v of buffer.getChannelData(0)) if (Math.abs(v) > peak) peak = Math.abs(v);
+      return { seconds: buffer.duration, peak };
+    } catch {
+      return { seconds: 0, peak: 0 };
+    }
+  }
+
   window.__qa = {
+    smallTargets,
+    faintButtons,
+    audio,
     observe,
     drone,
     picture: () => sample(one(id('video-player'))),

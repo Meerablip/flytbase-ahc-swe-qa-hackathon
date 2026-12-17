@@ -1,11 +1,14 @@
 // One round: a short incident lived from start to finish by the robots, with the
 // referee looking after every step.
 import type { Page } from 'playwright-core';
-import { ACTIONS, CENTRE, DEEP_FAULTS, choose, coverageKey, random, type Random, type Stage } from './actions.js';
+import { ACTIONS, actionFor, CENTRE, coverageKey, random, type Random, type Stage } from './actions.js';
+import { LIMITS } from './checks.js';
+import { script } from './script.js';
 import { config } from './config.js';
 import { offset } from './geo.js';
 import { canSee, judge, present, Verdicts } from './rules.js';
 import { CLICK_MS, reason, type Robot } from './robot.js';
+import { sleep, Stopped } from './util.js';
 import { control, type Truth } from './truth.js';
 import type { Area, Observation, Person, Step, Violation, Who, World } from './types.js';
 
@@ -25,6 +28,7 @@ export interface Evidence {
 
 export interface Hooks {
   log(text: string): void;
+  metric(name: 'delivery' | 'join', ms: number): void;
   found(violation: Violation, evidence: Evidence): void;
   /** Resolves when the run may continue; rejects when it must stop. */
   gate(): Promise<void>;
@@ -51,7 +55,6 @@ export interface RoundResult {
 /** Past the 12 s after which a lost person must no longer look live. */
 const OFFLINE_DWELL_MS = 13_000;
 
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const difference = (a: number[], b: number[]) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
 const number = (text: string) => Number.parseFloat(text);
 
@@ -98,8 +101,12 @@ export class Round implements Stage {
     return this.robots[who];
   }
 
-  note(v: Violation): void {
-    void this.report(v);
+  note(v: Violation): Promise<void> {
+    return this.report(v);
+  }
+
+  metric(name: 'delivery' | 'join', ms: number): void {
+    this.hooks.metric(name, ms);
   }
 
   private async report(v: Violation): Promise<void> {
@@ -109,7 +116,7 @@ export class Round implements Stage {
     this.hooks.found(v, { steps: [...this.story], screenshot: await robot.screenshot(60), round: this.opts.n });
   }
 
-  private count(area: Area, n = 1): void {
+  count(area: Area, n = 1): void {
     this.checked.set(area, (this.checked.get(area) ?? 0) + n);
   }
 
@@ -131,7 +138,7 @@ export class Round implements Stage {
       if (!this.done()) await this.finish();
       completed = true;
     } catch (e) {
-      if ((e as Error).message === 'stopped') throw e;
+      if (e instanceof Stopped) throw e;
       // The product did not let the round go on: that is itself a finding.
       await this.report({
         rule: 'workflow.stuck',
@@ -196,8 +203,13 @@ export class Round implements Stage {
     await robot.page.locator('input').fill(p.name);
     await robot.page.locator('select').selectOption(p.role);
     this.say(`${p.name} joins with the invite link, double-clicking Join`);
+    const tapped = Date.now();
     await robot.testId('join-submit').dblclick();
     await robot.testId('incident-map').waitFor({ timeout: 20_000 });
+    const took = Date.now() - tapped;
+    this.metric('join', took);
+    this.count('Performance');
+    if (took > LIMITS.joinMs) await this.report({ rule: 'performance.join', area: 'Performance', title: 'Joining is too slow', detail: `${p.name} waited ${(took / 1000).toFixed(1)} s after tapping Join.`, who });
     p.joined = true;
     // Give a briefing or an urgent message time to appear before touching anything.
     await sleep(1500);
@@ -228,74 +240,39 @@ export class Round implements Stage {
 
   private async play(): Promise<void> {
     const plan = this.opts.plan;
-    let stepsOffline = 0;
-    const faults = this.opts.deep ? [...DEEP_FAULTS] : [];
-    for (let i = 0; i < (plan?.length ?? config.steps) && !this.done(); i++) {
+    const steps: Iterable<Step | null> = plan ?? script(this.world, this.rng, this.opts.tried, this.opts.deep);
+    for (const step of steps) {
+      if (this.done()) break;
       await this.hooks.gate();
-      let step = plan?.[i] ?? null;
-      if (!plan) {
-        const due = faults.length && i > 0 && i % 4 === 0;
-        step = due ? { type: 'fault', who: 'owner', args: { kind: faults.shift()! } } : choose(this.world, this.rng, this.opts.tried, stepsOffline);
-      }
-      if (!step) continue;
-      const action = ACTIONS[step.type];
-      const actor = this.world.people.get(step.who)!;
-      const sentence = action.describe(this.world, step);
-      const key = coverageKey(this.world, step);
-      try {
-        await this.clearPopups(step.who);
-        this.say(actor.joined && !actor.online && step.type !== 'online' ? `${sentence} (while cut off)` : sentence);
-        if (!(await action.run(this, step))) {
-          this.story.pop();
-          continue;
-        }
-      } catch (e) {
-        // Under a deliberate fault an action may rightly fail.
-        if (this.truth.faults.size === 0) {
-          await this.report({
-            rule: `workflow.${step.type}`,
-            area: 'Workflow',
-            title: `An action cannot be completed (${step.type})`,
-            detail: `${sentence} failed: ${reason(e)}`,
-            who: step.who,
-          });
-        }
-        continue;
-      }
-      this.steps.push(step);
-      this.opts.tried.set(key, (this.opts.tried.get(key) ?? 0) + 1);
-      stepsOffline = present(this.world).some((p) => !p.online) ? stepsOffline + 1 : 0;
-      // Stay cut off long enough that every screen must by now admit it.
-      if (step.type === 'offline') await sleep(OFFLINE_DWELL_MS);
-      await this.settle();
+      if (step) await this.perform(step);
     }
     // Everyone gets their signal back before the books are compared.
-    for (const p of present(this.world).filter((p) => !p.online)) {
-      const step: Step = { type: 'online', who: p.who, args: {} };
-      this.say(ACTIONS.online.describe(this.world, step));
-      await ACTIONS.online.run(this, step);
-    }
-    await this.settle();
-    if (!plan) await this.watchDrones();
+    for (const p of present(this.world).filter((p) => !p.online)) await this.perform({ type: 'online', who: p.who, args: {} });
   }
 
-  /** Every round ends with someone watching each drone, so video and readings are never left to chance. */
-  private async watchDrones(): Promise<void> {
-    const watchers = present(this.world);
-    for (const drone of config.drones) {
-      if (this.done() || !watchers.length) return;
-      await this.hooks.gate();
-      const step: Step = { type: 'look', who: watchers[Math.floor(this.rng() * watchers.length)].who, args: { drone } };
+  private async perform(step: Step): Promise<void> {
+    const action = actionFor(step.type);
+    const actor = this.world.people.get(step.who)!;
+    const sentence = action.describe(this.world, step);
+    const key = coverageKey(this.world, step);
+    try {
       await this.clearPopups(step.who);
-      this.say(ACTIONS.look.describe(this.world, step));
-      try {
-        if (await ACTIONS.look.run(this, step)) this.steps.push(step);
-      } catch (e) {
-        if (this.truth.faults.size === 0) {
-          await this.report({ rule: 'workflow.look', area: 'Workflow', title: 'A drone cannot be opened', detail: reason(e), who: step.who });
-        }
+      this.say(actor.joined && !actor.online && step.type !== 'online' ? `${sentence} (while cut off)` : sentence);
+      if (!(await action.run(this, step))) {
+        this.story.pop();
+        return;
       }
+    } catch (e) {
+      // Under a deliberate fault an action may rightly fail.
+      if (this.truth.faults.size === 0) {
+        await this.report({ rule: `workflow.${step.type}`, area: 'Workflow', title: `An action cannot be completed (${step.type})`, detail: `${sentence} failed: ${reason(e)}`, who: step.who });
+      }
+      return;
     }
+    this.steps.push(step);
+    this.opts.tried.set(key, (this.opts.tried.get(key) ?? 0) + 1);
+    // Stay cut off long enough that every screen must by now admit it.
+    if (step.type === 'offline') await sleep(OFFLINE_DWELL_MS);
     await this.settle();
   }
 
@@ -310,7 +287,9 @@ export class Round implements Stage {
         const problem = await robot.qa<string | null>(`reachable('urgent-ack')`);
         if (problem) await this.report({ rule: 'layout.ack', area: 'Layout', title: 'The Acknowledge button cannot be reached', detail: `On ${p.name}'s screen the button ${problem}.`, who });
         const text = (await robot.testId('urgent-text').innerText()).trim();
-        await robot.testId('urgent-ack').click({ timeout: CLICK_MS });
+        const ack = robot.testId('urgent-ack');
+        if (problem) await ack.dispatchEvent('click');
+        else await ack.click({ timeout: CLICK_MS });
         // Only counts as sent to the author once there is signal.
         const m = this.world.messages.find((x) => x.text === text);
         if (m) (p.online ? m.acked : m.held).add(who);
@@ -426,6 +405,7 @@ export class Round implements Stage {
       }
       return;
     }
+    await sleep(2500);
     const picture = () => robot.qa<number[] | null>('picture()');
     const stillLive = async () => (await robot.droneView())?.video === 'live';
     const first = await picture();

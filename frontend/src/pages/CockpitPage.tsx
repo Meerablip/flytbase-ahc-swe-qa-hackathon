@@ -48,6 +48,9 @@ export function CockpitPage() {
           <a className="dashboard-link" href="/review">
             Past incidents
           </a>
+          <a className="dashboard-link" href={`${config.apiUrl}/dashboard#bugs`} target="_blank" rel="noreferrer">
+            Bugs
+          </a>
           <a className="dashboard-link" href="http://localhost:4200" target="_blank" rel="noreferrer">
             Testing →
           </a>

@@ -1,7 +1,7 @@
 // The dashboard: what the tester is doing and what it has found, live.
 import { readFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
-import { COVERS, report } from './report.js';
+import { COVERS, measured, report } from './report.js';
 import type { Runner } from './runner.js';
 import { CAST } from './round.js';
 
@@ -22,6 +22,7 @@ function state(runner: Runner) {
     log: runner.log.slice(0, 40),
     faults: [...runner.truth.faults.keys()],
     tried: runner.tried.size,
+    measured: measured(runner),
   };
 }
 
@@ -60,12 +61,13 @@ export function startServer(runner: Runner, port: number): void {
       req.on('data', (chunk) => (body = (body + chunk).slice(0, 1000)));
       req.on('end', () => {
         const action = /"action":"([\w-]+)"/.exec(body)?.[1];
-        if (action === 'pause') runner.paused = true;
+        if (action === 'pause') runner.pause();
         else if (action === 'resume') runner.paused = false;
         else if (action === 'deep-on') runner.deep = true;
         else if (action === 'deep-off') runner.deep = false;
         else if (action === 'deep-now') runner.checkDeeply();
         else if (action === 'clear') runner.clear();
+        else if (action === 'restart') runner.restart();
         else return send(res, 400, 'text/plain', 'unknown action');
         send(res, 200, 'application/json', '{"ok":true}');
       });

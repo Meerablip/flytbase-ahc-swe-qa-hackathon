@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { freshness, type Freshness } from '@cockpit/protocol';
 import { playWhep, type WhepState } from '../../components/whep';
+import { bug } from '../bugs';
 import { ago } from '../format';
 import { captureFrame } from '../media';
 import { FreshnessChip } from './FreshnessChip';
@@ -13,6 +14,14 @@ interface Props {
   online: boolean;
   /** Offers to share the frame on screen, with how current it was. */
   onShare?: (frame: string, state: Freshness, capturedAt: number) => void;
+}
+
+/** The video-stuck bug holds on to the first drone stream it ever opened. */
+let firstDrone: string | null = null;
+function sourceFor(url: string | null): string | null {
+  if (!bug('video-stuck')) return (firstDrone = null), url;
+  if (!url || !/\/drone-\d+\/whep/.test(url)) return url;
+  return (firstDrone ??= url);
 }
 
 /**
@@ -34,7 +43,7 @@ export function VideoView({ url, token, online, onShare }: Props) {
     const el = videoRef.current;
     if (!url || !el) return;
     lastFrame.current = undefined;
-    return playWhep(url, el, setPlayer, { token, onFrame: () => (lastFrame.current = Date.now()) });
+    return playWhep(sourceFor(url)!, el, setPlayer, { token, onFrame: () => (lastFrame.current = Date.now()) });
   }, [url, token]);
 
   const at = lastFrame.current;

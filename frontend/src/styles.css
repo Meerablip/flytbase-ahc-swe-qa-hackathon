@@ -379,3 +379,11 @@ button:disabled { opacity: 0.5; }
   .timeline { max-height: none; overflow: visible; }
   .review * { color: #000 !important; background: transparent !important; }
 }
+
+/* Switchable bugs that are purely styling; see backend/src/bugs.ts. */
+@media (max-width: 600px) {
+  html[data-bugs~='hidden-ack'] .urgent-overlay button { position: fixed; top: calc(100% + 40px); }
+}
+html[data-bugs~='faint-text'] .location-bar button,
+html[data-bugs~='faint-text'] .tabs button { color: #4a4f5c !important; background: #2b2f38 !important; }
+html[data-bugs~='tiny-buttons'] .location-bar button { height: 15px; min-height: 0 !important; font-size: 9px; line-height: 1; padding: 0 4px !important; }

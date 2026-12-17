@@ -1,5 +1,6 @@
 import { MARKER_KINDS } from '@cockpit/protocol';
 import type { HistoryCategory, HistoryEntry, Marker, Post } from '@cockpit/protocol';
+import { bug } from '../bugs.js';
 import { canSee } from './board.js';
 import type { RecordEvent } from './store.js';
 
@@ -79,7 +80,8 @@ export function describe(events: readonly RecordEvent[]): HistoryEntry[] {
         markers.set(m.id, m);
         const what = `${MARKER_KINDS[m.kind].name.toLowerCase()} “${m.label}”`;
         const verb = m.removed ? 'removed' : was ? 'changed' : 'marked';
-        add('places', `${name(e.actorId)} ${verb} ${what}`, { key: true, markerId: m.id });
+        const author = bug('record-author') && was ? m.createdBy : e.actorId;
+        add('places', `${name(author)} ${verb} ${what}`, { key: true, markerId: m.id });
         break;
       }
       case 'post': {

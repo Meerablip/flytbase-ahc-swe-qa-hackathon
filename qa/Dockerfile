@@ -2,7 +2,7 @@
 FROM node:22-bookworm-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci && npx playwright-core install --with-deps chrome && npm cache clean --force
+RUN npm ci && npx playwright-core install --with-deps chrome webkit && npm cache clean --force
 COPY tsconfig.json ./
 COPY src ./src
 EXPOSE 4200

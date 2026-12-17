@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { PARTICIPANT_ROLES } from '@cockpit/protocol';
 import type { IncidentSession, ParticipantRole } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
+import { bug } from '../incident/bugs';
 import { newId, sessions } from '../incident/session';
 
 export function JoinPage() {
@@ -61,7 +62,7 @@ export function JoinPage() {
                 ))}
               </select>
             </label>
-            <button className="btn-primary" disabled={joining || !name.trim()} data-testid="join-submit">
+            <button className="btn-primary" disabled={(joining && !bug('double-join')) || !name.trim()} data-testid="join-submit">
               {joining ? 'Joining…' : 'Join'}
             </button>
           </>

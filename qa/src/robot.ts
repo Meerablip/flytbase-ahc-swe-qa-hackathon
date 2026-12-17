@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import type { DroneView, Observation, Who } from './types.js';
@@ -13,9 +15,26 @@ export function reason(error: unknown): string {
   return [lines[0], ...new Set(clues)].slice(0, 4).join(' ');
 }
 
-export const PHONE = { width: 390, height: 844 };
-export const TABLET = { width: 820, height: 1180 };
-export const DESK = { width: 1366, height: 860 };
+/** An accessibility checker, loaded into a page only when that page is audited. */
+const AXE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
+
+const UA_PHONE = 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36';
+const UA_TABLET = 'Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+
+/** Not just a narrow window: touch, screen density and what the device says it is. */
+export interface Device {
+  viewport: { width: number; height: number };
+  isMobile?: boolean;
+  hasTouch?: boolean;
+  deviceScaleFactor?: number;
+  userAgent?: string;
+}
+
+export const PHONE: Device = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent: UA_PHONE };
+export const IPHONE: Device = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent: UA_IPHONE };
+export const TABLET: Device = { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1.5, userAgent: UA_TABLET };
+export const DESK: Device = { viewport: { width: 1366, height: 860 } };
 
 /** One robot user: its own browser session, location, and screen. */
 export class Robot {
@@ -30,13 +49,25 @@ export class Robot {
   constructor(
     readonly who: Who,
     private readonly browser: Browser,
-    private readonly viewport: { width: number; height: number },
+    private readonly device: Device,
   ) {}
+
+  get touch(): boolean {
+    return this.device.hasTouch === true;
+  }
+
+  async axe(): Promise<Array<{ id: string; help: string; count: number; example: string }>> {
+    if (!(await this.page.evaluate('!!window.axe'))) await this.page.addScriptTag({ content: AXE });
+    return this.page.evaluate(`window.axe
+      .run({ exclude: [['.leaflet-control-container'], ['.leaflet-tile-pane']] }, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }, resultTypes: ['violations'] })
+      .then((r) => r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => ({ id: v.id, help: v.help, count: v.nodes.length, example: v.nodes[0].target.join(' ') })))`);
+  }
 
   async open(geo?: LatLon): Promise<void> {
     this.context = await this.browser.newContext({
-      viewport: this.viewport,
-      permissions: ['geolocation'],
+      ...this.device,
+      // WebKit has no switches for these two, and the robots on it use neither.
+      permissions: this.browser.browserType().name() === 'chromium' ? ['geolocation', 'camera', 'microphone'] : ['geolocation'],
       geolocation: geo,
     });
     this.context.setDefaultTimeout(CLICK_MS);

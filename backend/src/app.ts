@@ -5,6 +5,7 @@ import cors from 'cors';
 import express from 'express';
 import type { Command, CommandAck } from '@cockpit/protocol';
 import { requireOperator } from './auth.js';
+import { bugRouter } from './bugs.js';
 import { mediaRouter } from './incident/media.js';
 import { catchUpRouter, reviewRouter } from './incident/reviewRouter.js';
 import { incidentRouter } from './incident/router.js';
@@ -118,6 +119,7 @@ export function createApp(opts: AppOptions) {
   });
 
   app.use('/api/control', operatorOnly, controlRouter(sim, video, faults));
+  app.use('/api/bugs', bugRouter(operatorOnly));
   app.use('/api/incidents/media', mediaRouter(incidents));
   app.use('/api/incidents/catchup', catchUpRouter(incidents));
   app.use('/api/review', reviewRouter(incidents, operatorOnly));

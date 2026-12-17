@@ -4,6 +4,7 @@ import { BOARD_EVENTS, HANDOVER_EVENTS, INCIDENT_EVENTS, INCIDENT_NAMESPACE } fr
 import type { Board, CommandAck, DeviceInfo, IncidentLive, IncidentSnapshot, Marker, ParticipantPosition, Post, TelemetryItem } from '@cockpit/protocol';
 import { config } from '../config';
 import { useBoard, type ActResult } from './boardStore';
+import { bug } from './bugs';
 import { useLiveStore } from './store';
 
 export type Link = 'connecting' | 'connected' | 'reconnecting' | 'no_access';
@@ -28,6 +29,11 @@ export function useIncident(token: string | undefined) {
     const socket = io(`${config.apiUrl}${INCIDENT_NAMESPACE}`, { auth: { token }, reconnectionDelayMax: 5000 });
     socketRef.current = socket;
     const retry = (ms: number) => setTimeout(() => !closed && !socket.connected && socket.connect(), ms);
+
+    // For the lost-area bug: what was shown, whether the line dropped, and which change to swallow.
+    let shown: IncidentSnapshot | null = null;
+    let dropped = false;
+    let swallowed = 0;
 
     let samples: Array<{ rtt: number; offset: number }> = [];
     const ping = async () => {
@@ -58,11 +64,23 @@ export function useIncident(token: string | undefined) {
     socket.on('disconnect', (reason) => {
       if (closed) return;
       setLink('reconnecting');
+      dropped = true;
       if (reason === 'io server disconnect') retry(1000);
     });
     socket.on(INCIDENT_EVENTS.SNAPSHOT, (s: IncidentSnapshot) => {
       if (samples.length === 0) offset.current = s.serverTime - Date.now();
-      setSnapshot(s);
+      let next = s;
+      if (bug('lost-area') && shown) {
+        const before = shown.incident;
+        if (dropped && s.incident.areaVersion > before.areaVersion) swallowed = s.incident.areaVersion;
+        if (s.incident.areaVersion === swallowed) {
+          const { location, radiusM, areaVersion, areaChangedAt, areaChangedBy } = before;
+          next = { ...s, incident: { ...s.incident, location, radiusM, areaVersion, areaChangedAt, areaChangedBy } };
+        }
+      }
+      dropped = false;
+      shown = next;
+      setSnapshot(next);
     });
     socket.on(INCIDENT_EVENTS.LIVE, (l: IncidentLive) => live.load(l));
     socket.on(INCIDENT_EVENTS.TELEMETRY, (item: TelemetryItem) => live.applyTelemetry(item, serverNow()));

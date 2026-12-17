@@ -50,6 +50,8 @@ npm run typecheck                         # tsc for the same four
 
 Ports: cockpit 4010, backend 4000, WHEP 8889, RTSP 8554, WebRTC media 8189, testing dashboard 4200.
 
+Switchable bugs live in `backend/src/bugs.ts` (off by default, `/api/bugs`); browser-side ones are read through `frontend/src/incident/bugs.ts`. `node scripts/score-bugs.mjs` scores the testing system against them.
+
 ## How to verify a change
 
 1. `npm run typecheck && npm test` pass (needs Node 20 locally).

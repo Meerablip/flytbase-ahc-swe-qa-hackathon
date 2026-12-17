@@ -67,6 +67,11 @@ export class Findings {
     return { finding, fresh: true };
   }
 
+  /** For things already seen more than once when first reported. */
+  confirm(finding: Finding): void {
+    finding.status = 'confirmed';
+  }
+
   /** After a full exploring round: what did not come back is on its way to resolved. */
   roundClean(broken: Set<string>, checked: Map<Area, number>): void {
     for (const f of this.open()) {

@@ -148,7 +148,8 @@ export function IncidentMap(props: MapProps) {
         `${at}|${html}`,
         () => {
           // Given its icon from the start, or Leaflet asks for default images first.
-          const m = L.marker(at, { icon: L.divIcon({ html: '', className: 'mk-wrap', iconSize: [size, size] }), zIndexOffset: z, keyboard: true });
+          // Only what can be pressed is offered as a button; the rest is just drawn.
+          const m = L.marker(at, { icon: L.divIcon({ html: '', className: 'mk-wrap', iconSize: [size, size] }), zIndexOffset: z, keyboard: Boolean(onClick) });
           if (onClick) m.on('click', onClick);
           return m;
         },

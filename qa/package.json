@@ -9,6 +9,7 @@
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
+    "axe-core": "^4.10.0",
     "playwright-core": "^1.55.0",
     "socket.io-client": "^4.8.1",
     "tsx": "^4.19.0"

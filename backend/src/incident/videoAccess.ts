@@ -1,5 +1,6 @@
 import { cameraPath } from '@cockpit/protocol';
 import { operatorKeyMatches } from '../auth.js';
+import { bug } from '../bugs.js';
 import type { VideoController } from '../control/video.js';
 import type { IncidentStore } from './store.js';
 
@@ -61,6 +62,7 @@ export class VideoAccess {
       for (const s of open) {
         const known = this.sessions.get(s.id);
         if (known && this.allowed(known.secret, known.path, known.action)) continue;
+        if (known && bug('ended-video') && known.action === 'read' && this.store.resolve(known.secret)?.incident.status === 'ended') continue;
         this.sessions.delete(s.id);
         await this.video.kick(s.kind, s.id);
       }

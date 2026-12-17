@@ -16,9 +16,27 @@ export const COVERS: Record<string, string> = {
   Layout: '§8.2 phone, tablet and desktop screens',
   Workflow: '§6 journeys can be finished; §8.3 recovery',
   Stability: 'No page errors',
+  'Voice and camera': 'FR-4.1 voice notes and live phone video',
+  Performance: 'Messages within 3 s, joining within 8 s',
+  'Long running': 'A screen left open neither grows nor stops',
+  Accessibility: 'WCAG A and AA faults, and use by keyboard alone',
+  Usability: 'Buttons big enough for a thumb (24 px)',
 };
 
 export const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const median = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+
+/** The numbers behind performance and long running, in words. */
+export function measured(runner: Runner): string {
+  const parts: string[] = [];
+  const { delivery, join } = runner.metrics;
+  if (delivery.length) parts.push(`Messages arrive in ${(median(delivery) / 1000).toFixed(1)} s (middle of ${delivery.length})`);
+  if (join.length) parts.push(`joining takes ${(median(join) / 1000).toFixed(1)} s`);
+  const soak = runner.soakStats();
+  if (soak) parts.push(`a screen left open ${soak.minutes} min has ${soak.nodes} elements (${soak.grownNodes >= 0 ? '+' : ''}${soak.grownNodes}) and uses ${soak.heapMB} MB`);
+  return parts.join(' · ') || 'Not measured yet';
+}
 
 export function report(runner: Runner): string {
   const open = runner.findings.open();
@@ -50,10 +68,12 @@ table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6p
 section{border-top:2px solid #eee;padding-top:8px}</style>
 <h1>Live Incident Response: test report</h1>
 <p><b>Verdict: ${verdict}.</b> ${open.length} open problem(s). ${runner.completed} full round(s) of ${runner.rounds}, since ${new Date(runner.startedAt).toLocaleString()}. Report made ${new Date().toLocaleString()}.</p>
+<h2>Speed and endurance</h2><p>${escape(measured(runner))}</p>
 <h2>Checks</h2><table><tr><th>Area</th><th>Stands for</th><th>Checks made</th><th>Result</th></tr>${rows}</table>
 <h2>Problems</h2>${findings || '<p>None found.</p>'}
 <h2>What the robots have tried</h2><ul>${tried}</ul>
-<h2>Limits</h2><ul><li>Robots use browsers on one computer, imitating phones and a tablet.</li>
+<h2>Limits</h2><ul><li>Phones and a tablet are imitated (touch, density, device name), one of them on the Safari engine. No real devices.</li>
+<li>Usability is only measured where it can be: button size and keyboard use, not whether something is confusing.</li>
 <li>Cutting a robot’s network does not stop its video, so video faults are only tested in a deep check.</li>
 <li>No AI is used: a problem that breaks none of the rules above is not noticed.</li></ul></html>`;
 }

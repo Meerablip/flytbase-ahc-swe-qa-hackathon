@@ -1,3 +1,5 @@
+import { bug } from '../incident/bugs';
+
 export type WhepState = 'connecting' | 'playing' | 'stale' | 'reconnecting';
 
 export interface WhepOptions {
@@ -117,14 +119,23 @@ export function playWhep(
     let lastDecoded = 0;
     let started = false;
     let lastProgress = Date.now();
+    let startedAt = 0;
     watchTimer = setInterval(() => {
       void framesDecoded(session).then((decoded) => {
         if (session !== pc) return;
+        if (bug('frozen-live') && started && Date.now() - startedAt > 2000) {
+          // Stops drawing, yet carries on reporting a live picture.
+          video.pause();
+          opts.onFrame?.();
+          onState('playing');
+          return;
+        }
         // What is on screen is what counts. A hidden tab draws nothing, so fall back to decoding there.
         const progressed = canCountShown && !document.hidden ? shown > lastShown : decoded > lastDecoded;
         lastShown = shown;
         lastDecoded = decoded;
         if (progressed) {
+          if (!started) startedAt = Date.now();
           started = true;
           lastProgress = Date.now();
           opts.onFrame?.();

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BOARD_EVENTS, cameraPath } from '@cockpit/protocol';
 import type { Participant } from '@cockpit/protocol';
 import { config } from '../../config';
+import { bug } from '../bugs';
 import { publishCamera, type CameraPublisher } from '../whip';
 import { nameOf } from './Feed';
 import { VideoView } from './VideoView';
@@ -28,6 +29,8 @@ export function useMyCamera(participantId: string, token: string, connected: boo
   const toggle = () => {
     if (state === 'starting') return;
     if (state === 'on') {
+      // The camera-stays-on bug: the screen says stopped, the stream carries on.
+      if (bug('camera-stays-on')) return setState('off');
       stop();
       emit(BOARD_EVENTS.CAMERA, false);
       return;

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Participant, PostDraft, RequestType, ViewSnapshot } from '@cockpit/protocol';
+import { bug } from '../bugs';
 import { blobToDataUrl, shrinkPhoto, type LocalMedia } from '../media';
 import { newId } from '../session';
 
@@ -85,7 +86,8 @@ export function Composer(props: Props) {
         clearTimeout(limit);
         setRecording(false);
         const type = (rec.mimeType || 'audio/webm').split(';')[0];
-        void blobToDataUrl(new Blob(chunks, { type })).then((dataUrl) => setMedia({ id: newId(), type, dataUrl }));
+        const parts = bug('silent-voice') ? [chunks[0]?.slice(0, 100) ?? new Blob()] : chunks;
+        void blobToDataUrl(new Blob(parts, { type })).then((dataUrl) => setMedia({ id: newId(), type, dataUrl }));
       };
       const limit = setTimeout(() => rec.state === 'recording' && rec.stop(), 60_000);
       recorder.current = rec;

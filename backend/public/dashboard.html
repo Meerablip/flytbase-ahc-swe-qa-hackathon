@@ -74,6 +74,21 @@
     </table>
   </section>
 
+  <section id="bugs">
+    <h2>Bugs — put a real mistake into the product</h2>
+    <p style="margin:0 0 10px;color:var(--muted)">Each one switches on wrong code that everyone using the app will see. All are off after a restart. The testing system is not told.</p>
+    <div class="row" style="margin-bottom:10px">
+      <button id="bug-surprise" class="primary" data-testid="dash-bug-surprise">Surprise me</button>
+      <button id="bug-reveal" data-testid="dash-bug-reveal">Reveal</button>
+      <button id="bug-off" data-testid="dash-bug-off">All off</button>
+      <span id="bug-state" class="pill">all off</span>
+    </div>
+    <table>
+      <thead><tr><th>Bug a user would see</th><th>Category</th><th>Level</th><th></th></tr></thead>
+      <tbody id="bug-list"></tbody>
+    </table>
+  </section>
+
   <details class="section" data-testid="dash-faults">
     <summary>Faults — break things on purpose (socket and video)</summary>
     <h2>Socket</h2>
@@ -230,6 +245,34 @@
     sel.innerHTML = '<option value="">all</option>' + state.devices.filter((d) => d.type === 'drone').map((d) => `<option value="${d.id}">${d.name}</option>`).join('');
     sel.value = cur;
   }
+
+  // ---- Switchable bugs ----
+  async function bugs(method = 'GET', path = '', body) {
+    let s;
+    try { s = await call(method, '/api/bugs' + path, body); } catch (e) { return; }
+    $('bug-state').textContent = s.hidden ? 'a surprise bug is on' : s.active ? `${s.active} on` : 'all off';
+    $('bug-state').className = 'pill ' + (s.active ? 'bad' : 'ok');
+    const rows = s.bugs.map((b) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td></td><td></td><td class="num"></td><td><button data-testid="dash-bug-${b.id}"></button></td>`;
+      tr.children[0].textContent = b.title;
+      tr.children[1].textContent = b.category;
+      tr.children[2].textContent = 'L' + b.level;
+      const button = tr.querySelector('button');
+      button.textContent = b.on ? 'On — turn off' : 'Turn on';
+      button.className = b.on ? 'danger' : '';
+      button.disabled = s.hidden;
+      button.onclick = () => bugs('POST', '/' + b.id, { on: !b.on });
+      return tr;
+    });
+    $('bug-list').replaceChildren(...rows);
+  }
+  $('bug-surprise').onclick = () => bugs('POST', '/surprise');
+  $('bug-reveal').onclick = () => bugs('POST', '/reveal');
+  $('bug-off').onclick = () => bugs('DELETE');
+  bugs();
+  setInterval(() => bugs(), 3000);
+  if (location.hash === '#bugs') $('bugs').scrollIntoView();
 
   const poll = async () => {
     try { renderFaults(await call('GET', '/api/control/fault')); } catch (e) { /* backend down; header pills say so */ }

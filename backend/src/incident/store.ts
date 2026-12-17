@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IncidentSummary, Incident, IncidentSnapshot, Integrity, Participant, ParticipantPosition, ParticipantRole, PositionReport } from '@cockpit/protocol';
+import { bug } from '../bugs.js';
 import { applyBoard, emptyBoard, type BoardState } from './boardState.js';
 import { distanceM } from './geo.js';
 
@@ -46,6 +47,8 @@ interface State {
   /** join requestId -> participant id, so a retried or double-sent join adds one person */
   requests: Map<string, string>;
   sockets: Map<string, number>;
+  /** Who has come back after a lost connection; only the position bug looks at this. */
+  returned: Set<string>;
   events: RecordEvent[];
   drones: Set<string>;
   positions: Map<string, ParticipantPosition>;
@@ -148,7 +151,7 @@ export class IncidentStore {
   join(inviteToken: string, name: string, role: ParticipantRole, requestId: string) {
     const state = [...this.incidents.values()].find((s) => s.inviteToken === inviteToken);
     if (!state || state.incident.status !== 'active') return undefined;
-    const existing = state.requests.get(requestId);
+    const existing = bug('double-join') ? undefined : state.requests.get(requestId);
     if (existing) {
       const sessionToken = token();
       // Same request seen before: hand out a session for the same person.
@@ -186,7 +189,10 @@ export class IncidentStore {
     if (!s) return;
     const n = (s.sockets.get(participantId) ?? 0) + 1;
     s.sockets.set(participantId, n);
-    if (n === 1 && s.participants.get(participantId)?.status === 'disconnected') this.append(s, 'connected', participantId);
+    if (n === 1 && s.participants.get(participantId)?.status === 'disconnected') {
+      if (s.positions.has(participantId)) s.returned.add(participantId);
+      this.append(s, 'connected', participantId);
+    }
   }
 
   disconnect(incidentId: string, participantId: string): void {
@@ -341,14 +347,15 @@ export class IncidentStore {
     if (previous && sentAt < previous.sentAt) return null;
 
     const now = Date.now();
-    const here = { latitude, longitude };
+    const stuck = bug('position-stuck') && previous && s.returned.has(participantId);
+    const here = stuck ? { latitude: previous.latitude, longitude: previous.longitude } : { latitude, longitude };
     // Movement is measured from where they last moved to, so slow drift still counts eventually.
     const anchor = previous?.trail[previous.trail.length - 1];
     const moved = !anchor || distanceM({ latitude: anchor[0], longitude: anchor[1] }, here) > MOVE_THRESHOLD_M;
     const position: ParticipantPosition = {
       participantId,
-      latitude,
-      longitude,
+      latitude: here.latitude,
+      longitude: here.longitude,
       accuracy: Number.isFinite(accuracy) ? accuracy : undefined,
       source,
       sentAt: Math.min(sentAt, now),
@@ -405,6 +412,7 @@ function emptyState(incident: Incident, inviteToken: string): State {
     sessions: new Map(),
     requests: new Map(),
     sockets: new Map(),
+    returned: new Set(),
     events: [],
     drones: new Set(),
     positions: new Map(),

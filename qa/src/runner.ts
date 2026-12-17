@@ -1,13 +1,16 @@
 // Runs rounds for as long as it is left on: explore, confirm what was found,
-// cut it down to the steps that matter, and explore again.
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+// cut it down to the steps that matter, and explore again. Beside them, one
+// incident is left open and watched.
+import { chromium, webkit, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { Findings, type Finding } from './findings.js';
-import { DESK, PHONE, Robot, TABLET } from './robot.js';
-import { CAST, Round, sleep, type Evidence, type RoundResult } from './round.js';
+import { DESK, IPHONE, PHONE, Robot, TABLET } from './robot.js';
+import { CAST, Round, type Evidence, type RoundResult } from './round.js';
 import { Shrinker } from './shrink.js';
+import { Soak, type SoakStats } from './soak.js';
 import { control, Truth } from './truth.js';
+import { sleep, Stopped } from './util.js';
 import { AREAS, type Area, type Step, type Violation, type Who } from './types.js';
 
 interface Job {
@@ -20,7 +23,7 @@ interface Job {
 }
 
 const WHOS = Object.keys(CAST) as Who[];
-const SHRINK_TRIES = 4;
+const SHRINK_TRIES = 3;
 
 export class Runner {
   readonly findings = new Findings();
@@ -29,6 +32,7 @@ export class Runner {
   readonly log: Array<{ at: number; text: string }> = [];
   readonly areas = new Map<Area, { checks: number; lastAt: number }>(AREAS.map((a) => [a, { checks: 0, lastAt: 0 }]));
   readonly tried = new Map<string, number>();
+  readonly metrics = { delivery: [] as number[], join: [] as number[] };
   readonly startedAt = Date.now();
   paused = false;
   /** Every other round also breaks the network and video, for everyone. */
@@ -42,7 +46,13 @@ export class Runner {
   private hubContext?: BrowserContext;
   private hubPage?: Page;
   private robots?: Record<Who, Robot>;
+  private soak?: Soak;
+  private soakStatsKept: SoakStats | null = null;
+  /** What the long-running watch looked at and found since the last full round. */
+  private soakChecks = 0;
+  private readonly soakBroken = new Set<string>();
   private roundStarted = 0;
+  private abandon = false;
   readonly truth = new Truth();
 
   status(): 'unreachable' | 'broken' | 'suspected' | 'healthy' | 'checking' {
@@ -57,11 +67,28 @@ export class Runner {
     this.deepOnce = true;
   }
 
+  /** Stops the robots and closes their browsers, which frees the memory. */
+  pause(): void {
+    this.paused = true;
+  }
+
+  /** Drop the round in progress and start a fresh one. */
+  restart(): void {
+    this.abandon = true;
+    this.soak?.restart();
+  }
+
+  soakStats(): SoakStats | null {
+    return this.soak?.stats ?? this.soakStatsKept;
+  }
+
   clear(): void {
     this.findings.all.length = 0;
     this.queue = [];
     this.evidence.clear();
     this.completed = 0;
+    this.metrics.delivery.length = 0;
+    this.metrics.join.length = 0;
   }
 
   async start(): Promise<void> {
@@ -70,7 +97,13 @@ export class Runner {
     let lastWasExplore = false;
     for (;;) {
       try {
-        await this.gate();
+        if (this.paused) {
+          await this.closeBrowsers();
+          this.current = { ...this.current, doing: 'Paused: the robots’ browsers are closed' };
+          await sleep(500);
+          continue;
+        }
+        this.abandon = false;
         await this.truth.poll();
         if (!this.truth.reachable) {
           this.current = { n: this.rounds, kind: 'waiting', doing: 'The app is not answering' };
@@ -84,6 +117,7 @@ export class Runner {
         else await this.explore();
         lastWasExplore = !job;
       } catch (e) {
+        if (e instanceof Stopped) continue;
         console.error('[qa]', e);
         this.note(`The tester itself hit a problem and is restarting its browsers: ${(e as Error).message.split('\n')[0]}`);
         await this.closeBrowsers();
@@ -93,15 +127,12 @@ export class Runner {
   }
 
   private async gate(): Promise<void> {
-    while (this.paused) {
-      this.current = { ...this.current, doing: 'Paused' };
-      await sleep(500);
-    }
+    if (this.paused || this.abandon) throw new Stopped();
   }
 
   private note(text: string): void {
     this.log.unshift({ at: Date.now(), text });
-    this.log.length = Math.min(this.log.length, 80);
+    this.log.length = Math.min(this.log.length, 120);
   }
 
   private async browsersReady(): Promise<void> {
@@ -110,7 +141,7 @@ export class Runner {
     const launch = async () => {
       const browser = await chromium.launch({
         channel: config.channel,
-        args: ['--allow-loopback-in-peer-connection', '--autoplay-policy=no-user-gesture-required'],
+        args: ['--allow-loopback-in-peer-connection', '--autoplay-policy=no-user-gesture-required', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
       });
       this.browsers.push(browser);
       return browser;
@@ -118,7 +149,12 @@ export class Runner {
     // Cutting one browser's network also stalls its other sessions, so whoever
     // gets cut off has a browser of their own.
     const [hub, commander, fire, police] = [await launch(), await launch(), await launch(), await launch()];
-    this.hubContext = await hub.newContext({ viewport: DESK });
+    // The late joiner is on the engine iPhones use, where this machine has it.
+    const safari = await webkit.launch().then(
+      (b) => (this.browsers.push(b), b),
+      () => hub,
+    );
+    this.hubContext = await hub.newContext(DESK);
     await this.hubContext.addInitScript({ path: fileURLToPath(new URL('./inpage.js', import.meta.url)) });
     this.hubPage = await this.hubContext.newPage();
     this.robots = {
@@ -126,14 +162,34 @@ export class Runner {
       commander: new Robot('commander', commander, PHONE),
       fire: new Robot('fire', fire, PHONE),
       police: new Robot('police', police, TABLET),
-      medic: new Robot('medic', hub, PHONE),
+      medic: new Robot('medic', safari, IPHONE),
     };
+    const soak = new Soak(
+      hub,
+      this.truth,
+      () => {
+        this.soakChecks += 1;
+        this.tally('Long running', 1);
+      },
+      (v, shot, steps) => {
+        this.soakBroken.add(v.rule);
+        const { finding } = this.record(v, { steps, screenshot: shot, round: this.rounds }, 0);
+        // Seen on consecutive looks already.
+        this.findings.confirm(finding);
+      },
+    );
+    this.soak = soak;
+    void soak.run();
   }
 
   private async closeBrowsers(): Promise<void> {
+    this.soakStatsKept = this.soak?.stats ?? this.soakStatsKept;
+    await this.soak?.stop().catch(() => undefined);
+    this.soak = undefined;
     await Promise.all(this.browsers.map((b) => b.close().catch(() => undefined)));
     this.browsers = [];
     this.robots = undefined;
+    this.screens.clear();
   }
 
   /** Keep a recent picture of every robot's screen for the dashboard. */
@@ -146,6 +202,12 @@ export class Runner {
       }
       await sleep(2000);
     }
+  }
+
+  private tally(area: Area, count: number): void {
+    const a = this.areas.get(area)!;
+    a.checks += count;
+    a.lastAt = Date.now();
   }
 
   private async round(kind: string, opts: { seed: number; deep: boolean; plan?: Step[]; stopOn?: string }, onNew?: (f: Finding) => void): Promise<RoundResult> {
@@ -164,29 +226,32 @@ export class Runner {
           this.current = { n, kind, doing: text };
           this.note(text);
         },
-        found: (v, e) => this.found(v, e, onNew),
+        metric: (name, ms) => {
+          this.metrics[name].push(ms);
+          if (this.metrics[name].length > 200) this.metrics[name].shift();
+        },
+        found: (v, e) => {
+          const { finding, fresh } = this.record(v, e, Math.round((Date.now() - this.roundStarted) / 1000));
+          if (fresh) onNew?.(finding);
+        },
       },
       { n, tried: this.tried, ...opts },
     );
     const result = await round.run();
-    for (const [area, count] of result.checked) {
-      const a = this.areas.get(area)!;
-      a.checks += count;
-      a.lastAt = Date.now();
-    }
+    for (const [area, count] of result.checked) this.tally(area, count);
     return result;
   }
 
-  private found(v: Violation, e: Evidence, onNew?: (f: Finding) => void): void {
+  private record(v: Violation, e: Evidence, after: number): { finding: Finding; fresh: boolean } {
     let shot: string | undefined;
     if (e.screenshot) {
       shot = `${e.round}-${v.rule}`;
       this.evidence.set(shot, e.screenshot);
       if (this.evidence.size > 80) this.evidence.delete(this.evidence.keys().next().value!);
     }
-    const { finding, fresh } = this.findings.add(v, e, Math.round((Date.now() - this.roundStarted) / 1000), shot);
-    this.note(`✗ ${finding.title} — ${v.detail}`);
-    if (fresh) onNew?.(finding);
+    const added = this.findings.add(v, e, after, shot);
+    this.note(`✗ ${added.finding.title} — ${v.detail}`);
+    return added;
   }
 
   private async explore(): Promise<void> {
@@ -198,7 +263,11 @@ export class Runner {
     for (const finding of fresh) this.queue.push({ kind: 'confirm', finding, plan: result.steps, seed, deep });
     if (result.completed) {
       this.completed += 1;
-      this.findings.roundClean(result.broken, result.checked);
+      const checked = new Map(result.checked);
+      if (this.soakChecks) checked.set('Long running', this.soakChecks);
+      this.findings.roundClean(new Set([...result.broken, ...this.soakBroken]), checked);
+      this.soakChecks = 0;
+      this.soakBroken.clear();
     }
   }
 
@@ -223,16 +292,15 @@ export class Runner {
       return;
     }
     job.shrink!.result(again, plan);
-    if (again) finding.minimal = this.lastStory(finding.rule) ?? finding.minimal;
+    if (again) finding.minimal = this.lastStory() ?? finding.minimal;
     if (job.shrink!.candidate()) this.queue.push(job);
   }
 
   /** The sentences of the replay that just failed. */
-  private lastStory(rule: string): string[] | undefined {
-    const since = this.roundStarted;
-    const lines = this.log.filter((l) => l.at >= since).reverse();
+  private lastStory(): string[] | undefined {
+    const lines = this.log.filter((l) => l.at >= this.roundStarted).reverse();
     const failed = lines.findIndex((l) => l.text.startsWith('✗'));
-    if (failed < 0 || !rule) return undefined;
+    if (failed < 0) return undefined;
     return lines.slice(0, failed).map((l) => l.text).filter((t) => !t.startsWith('—') && !t.startsWith('✗'));
   }
 

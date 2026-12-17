@@ -14,6 +14,11 @@ export const AREAS = [
   'Layout',
   'Workflow',
   'Stability',
+  'Voice and camera',
+  'Performance',
+  'Long running',
+  'Accessibility',
+  'Usability',
 ] as const;
 export type Area = (typeof AREAS)[number];
 
